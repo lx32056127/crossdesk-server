@@ -123,10 +123,10 @@ bool SignalNegotiation::IsAuthorizedPeerSignal(
     return false;
   }
 
-  return transmission_manager_->IsConnectionInTransmission(hdl,
-                                                           transmission_id) &&
-         !transmission_manager_->GetWsHandle(remote_user_id, transmission_id)
-              .expired();
+  const auto peer = transmission_manager_->GetWsHandle(remote_user_id, transmission_id);
+  return !peer.expired() && transmission_manager_->IsConnectionInTransmission(hdl, transmission_id) &&
+         device_db_manager_->SameAccount(transmission_manager_->GetVerifiedDeviceId(hdl),
+                                         transmission_manager_->GetVerifiedDeviceId(peer));
 }
 
 bool SignalNegotiation::AddTurnCredentials(json& message,
@@ -493,7 +493,8 @@ bool SignalNegotiation::CompleteLogin(websocketpp::connection_hdl hdl,
         LOG_WARN("Failed to issue reconnect credential for [{}]", ret_host_id);
       }
     }
-    if (j.contains("announcement_sync_version") && j["announcement_sync_version"] == 2) {
+    if (j.contains("announcement_sync_version") && j["announcement_sync_version"] == 2 &&
+        device_db_manager_->HasAccount(transmission_manager_->GetVerifiedDeviceId(hdl))) {
       message["announcement_sync_version"] = 2;
       // The transport replaces the client's revision with the current public one.
       const auto id = j.find("catalog_id");
@@ -506,6 +507,14 @@ bool SignalNegotiation::CompleteLogin(websocketpp::connection_hdl hdl,
     AddLoginCapabilities(hdl, j, message);
     AddLoginIceConfig(message, j, ret_host_id);
     send_msg_(hdl, message);
+    if (!verified_login_key.empty() && !IsTemporaryControllerId(ret_host_id)) {
+      auto account = device_db_manager_->AccountDevices(ret_host_id);
+      account["type"] = "account_result";
+      account["operation"] = "bootstrap";
+      account["account_only"] = true;
+      account["self"] = ret_host_id;
+      send_msg_(hdl, std::move(account));
+    }
   } else {
     const auto device_id = host_id.substr(2);
     const auto key = device_db_manager_->ReadLoginPublicKey(device_id);
@@ -666,75 +675,45 @@ bool SignalNegotiation::disconnect_peer(websocketpp::connection_hdl hdl,
 }
 
 bool SignalNegotiation::query_user_id_list(websocketpp::connection_hdl hdl,
-                                           const json& j,
-                                           const std::string& source_address,
-                                           const CredentialDispatch& dispatch) {
+    const json& j) {
   std::string transmission_id_pwd;
   if (!GetStringField(j, "transmission_id", transmission_id_pwd)) {
     LOG_ERROR("query_user_id_list missing or invalid field: transmission_id");
     return false;
   }
 
-  std::string transmission_id;
-  std::string password;
-
-  if (transmission_id_pwd.find("@") != std::string::npos) {
-    transmission_id =
-        transmission_id_pwd.substr(0, transmission_id_pwd.find("@"));
-    password = transmission_id_pwd.substr(transmission_id_pwd.find("@") + 1);
-  } else {
-    transmission_id = transmission_id_pwd;
-    password = "";
-  }
-
+  const auto transmission_id = transmission_id_pwd.substr(0, transmission_id_pwd.find('@'));
   json failure = {{"type", "user_id_list"},
                   {"transmission_id", transmission_id},
                   {"user_id_list", json::array()},
                   {"status", "failed"}};
-  if (hdl.expired() || transmission_manager_->GetUserId(hdl).empty()) {
-    failure["reason"] = "Not authenticated";
+  const auto device = transmission_manager_->GetVerifiedDeviceId(hdl);
+  if (hdl.expired() || !device_db_manager_->SameAccount(device, transmission_id)) {
+    SetFailure(failure, "ACCOUNT_REQUIRED", "Same-account devices required");
     send_msg_(hdl, failure);
-    return true;
+  } else {
+    json members = json::array();
+    for (const auto& id : transmission_manager_->GetAllUserIdOfTransmission(transmission_id)) {
+      const auto peer = transmission_manager_->GetWsHandle(id, transmission_id);
+      const auto verified = transmission_manager_->GetVerifiedDeviceId(peer);
+      if (verified == device || device_db_manager_->SameAccount(device, verified))
+        members.push_back(id);
+    }
+    send_msg_(hdl, {{"type", "user_id_list"}, {"transmission_id", transmission_id},
+                    {"user_id_list", std::move(members)}, {"status", "success"}});
   }
-  AuthenticateDevice(
-      hdl, source_address, transmission_id, password, failure,
-      DeviceAuthLimiter::Operation::MemberQuery, dispatch,
-      [this, hdl, transmission_id] {
-        std::vector<std::string> user_id_list =
-            transmission_manager_->GetAllUserIdOfTransmission(transmission_id);
-
-        json message = {{"type", "user_id_list"},
-                        {"transmission_id", transmission_id},
-                        {"user_id_list", user_id_list},
-                        {"status", "success"}};
-
-        send_msg_(hdl, message);
-      });
-
   return true;
 }
 
 bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
-                                          const json& j,
-                                          const std::string& source_address,
-                                          const CredentialDispatch& dispatch) {
+    const json& j, const std::string& source_address) {
   std::string transmission_id_pwd;
   if (!GetStringField(j, "transmission_id", transmission_id_pwd)) {
     LOG_ERROR("join_transmission missing or invalid field: transmission_id");
     return false;
   }
 
-  std::string transmission_id;
-  std::string password;
-
-  if (transmission_id_pwd.find("@") != std::string::npos) {
-    transmission_id =
-        transmission_id_pwd.substr(0, transmission_id_pwd.find("@"));
-    password = transmission_id_pwd.substr(transmission_id_pwd.find("@") + 1);
-  } else {
-    transmission_id = transmission_id_pwd;
-    password = "";
-  }
+  const auto transmission_id = transmission_id_pwd.substr(0, transmission_id_pwd.find('@'));
 
   std::string user_id;
   if (!GetStringField(j, "user_id", user_id) || user_id.empty()) {
@@ -754,6 +733,13 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
   if (j.contains("request_id") && (!GetStringField(j, "request_id", request_id) ||
       request_id.empty() || request_id.size() > 64)) return false;
   if (!request_id.empty()) failure["request_id"] = request_id;
+  const auto controller = transmission_manager_->GetVerifiedDeviceId(hdl);
+  if (device_db_manager_->PasswordRiskDelay(source_address, controller) != 0 ||
+      !device_db_manager_->SameAccount(controller, transmission_id)) {
+    SetFailure(failure, "ACCOUNT_REQUIRED", "Sign in with the account that owns this device");
+    send_msg_(hdl, failure);
+    return true;
+  }
   const auto previous = deliveries_.find({transmission_id, user_id});
   if (previous != deliveries_.end() && !request_id.empty()) {
     const auto& delivery = previous->second;
@@ -775,65 +761,56 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
       return true;
     }
   }
-  if (password.empty() && ValidDeviceCredentials(transmission_id, password)) {
-    // Older desktops probe with ID@ to open their password dialog. This is
-    // not a password guess: never read the target record, spend a credential
-    // worker slot, or consume a failure budget for it.
-    SetFailure(failure, "PASSWORD_REQUIRED", "Password required");
+  std::string host_id =
+      transmission_manager_->GetHostIdOfTransmission(transmission_id);
+  websocketpp::connection_hdl host_hdl =
+      transmission_manager_->GetWsHandle(host_id);
+
+  if (host_id != transmission_id || host_hdl.expired() ||
+      transmission_manager_->GetVerifiedDeviceId(host_hdl) != transmission_id) {
+    LOG_WARN("Remote [{}] is unavailable, cannot join transmission",
+             transmission_id.c_str());
+    json message = {{"type", "user_join_transmission"},
+                    {"transmission_id", transmission_id},
+                    {"status", "failed"}};
+    SetFailure(message, "REMOTE_UNAVAILABLE", "Remote unavailable");
+    send_msg_(hdl, message);
+    return true;
+  }
+
+  const DeliveryKey key{transmission_id, user_id};
+  if (!transmission_manager_->BindGuestToTransmission(
+          user_id, transmission_id, hdl)) {
+    LOG_WARN("Reject connection request without a valid guest binding");
+    return true;
+  }
+
+  // Also confirm an existing legacy routing entry restored at startup;
+  // binding that entry does not emit a new session callback.
+  std::string generation;
+  if (!device_db_manager_->StartRemoteControlSession(transmission_id, host_id, user_id, &generation)) {
+    transmission_manager_->ReleaseGuestFromTransmission(user_id, transmission_id);
+    SetFailure(failure, "REMOTE_UNAVAILABLE", "Unable to start session");
     send_msg_(hdl, failure);
     return true;
   }
-  AuthenticateDevice(
-      hdl, source_address, transmission_id, password, failure,
-      DeviceAuthLimiter::Operation::RemoteConnection, dispatch,
-      [this, hdl, transmission_id, user_id, request_id] {
-        std::string host_id =
-            transmission_manager_->GetHostIdOfTransmission(transmission_id);
-        websocketpp::connection_hdl host_hdl =
-            transmission_manager_->GetWsHandle(host_id);
 
-        if (host_id.empty() || host_hdl.expired()) {
-          LOG_WARN("Remote [{}] is unavailable, cannot join transmission",
-                   transmission_id.c_str());
-          json message = {{"type", "user_join_transmission"},
-                          {"transmission_id", transmission_id},
-                          {"status", "failed"}};
-          SetFailure(message, "REMOTE_UNAVAILABLE", "Remote unavailable");
-          send_msg_(hdl, message);
-          return;
-        }
+  json message = {{"type", "user_join_transmission"},
+                  {"transmission_id", transmission_id},
+                  {"user_id", user_id},
+                  {"status", "success"}};
 
-        const DeliveryKey key{transmission_id, user_id};
-        if (!transmission_manager_->BindGuestToTransmission(
-                user_id, transmission_id, hdl)) {
-          LOG_WARN("Reject connection request without a valid guest binding");
-          return;
-        }
-
-        // Also confirm an existing legacy routing entry restored at startup;
-        // binding that entry does not emit a new session callback.
-        std::string generation;
-        device_db_manager_->StartRemoteControlSession(transmission_id, host_id,
-                                                      user_id, &generation);
-
-        json message = {{"type", "user_join_transmission"},
-                        {"transmission_id", transmission_id},
-                        {"user_id", user_id},
-                        {"status", "success"}};
-
-        deliveries_.erase(key);
-        if (!request_id.empty()) {
-          const auto id = std::to_string(++delivery_sequence_);
-          deliveries_.emplace(key, Delivery{hdl, host_hdl, request_id, id,
-                                             std::chrono::steady_clock::now()});
-          message["delivery_id"] = id;
-        }
-        if (!generation.empty()) message["route_generation"] = generation;
-        if (recovery_) recovery_->Issue(transmission_id, host_id, user_id, hdl);
-        AddConnectionIceConfig(message, host_id);
-        send_msg_(host_hdl, message);
-      });
-
+  deliveries_.erase(key);
+  if (!request_id.empty()) {
+    const auto id = std::to_string(++delivery_sequence_);
+    deliveries_.emplace(key, Delivery{hdl, host_hdl, request_id, id,
+                                       std::chrono::steady_clock::now()});
+    message["delivery_id"] = id;
+  }
+  if (!generation.empty()) message["route_generation"] = generation;
+  if (recovery_) recovery_->Issue(transmission_id, host_id, user_id, hdl);
+  AddConnectionIceConfig(message, host_id);
+  send_msg_(host_hdl, message);
   return true;
 }
 

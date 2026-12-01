@@ -52,7 +52,7 @@ std::shared_ptr<IceServerConfigIssuer> CreateIceServerConfigIssuer() {
       if (host.find(':') != std::string::npos && host.front() != '[')
         host = "[" + host + "]";
       const auto endpoint =
-          host + ":" + std::to_string(EnvMillis("COTURN_PORT", 3478, 1, 65535));
+          host + ":" + std::to_string(EnvMillis("COTURN_PORT", 23478, 1, 65535));
       servers.push_back({{"urls", {"stun:" + endpoint}}});
       if (!EnvString("COTURN_AUTH_SECRET").empty())
         servers.push_back({{"urls",
@@ -104,6 +104,11 @@ void RestorePersistedRemoteControlSessions(
     transmission->BindHostToTransmission(session.host_id,
                                          session.transmission_id);
     for (const auto& guest_id : session.guest_ids) {
+      const auto guest_device = guest_id.rfind("C-", 0) == 0 ? guest_id.substr(2) : guest_id;
+      if (session.host_id != session.transmission_id || !db->SameAccount(session.host_id, guest_device)) {
+        db->EndRemoteControlSession(session.transmission_id, session.host_id, guest_id);
+        continue;
+      }
       if (recovery && recovery->Manages(session.transmission_id, guest_id)) continue;
       if (transmission->BindGuestToTransmission(guest_id,
                                                 session.transmission_id)) {
@@ -120,7 +125,7 @@ void RestorePersistedRemoteControlSessions(
 }  // namespace
 
 SignalServer::SignalServer()
-    : SignalServer(9090, "/var/lib/crossdesk/certs",
+    : SignalServer(29099, "/var/lib/crossdesk/certs",
                    "/var/lib/crossdesk/db/crossdesk-server.db") {}
 
 SignalServer::SignalServer(uint16_t port, std::string certs_dir,
@@ -229,7 +234,10 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
   presence_manager_->SetDeviceDB(device_db_manager_.get());
   presence_manager_->SetSendToDeviceCallback(
       [this](const std::string& id, json msg) {
-        SendMsg(transmission_manager_->GetWsHandle(id), msg);
+        const auto recipient = transmission_manager_->GetWsHandle(id);
+        if (device_db_manager_->SameAccount(transmission_manager_->GetVerifiedDeviceId(recipient),
+                                           msg.value("id", "")))
+          SendMsg(recipient, std::move(msg));
       });
   admin_auth_ = std::make_unique<AdminAuth>();
   admin_controller_ = std::make_unique<AdminController>(
@@ -891,6 +899,9 @@ bool SignalServer::OnHeartbeat(websocketpp::connection_hdl hdl, std::string) {
 
 void SignalServer::OnHttp(websocketpp::connection_hdl hdl) {
   auto con = server_.get_con_from_hdl(hdl);
+  // WebSocket++ closes after an ordinary HTTP response. Advertise this before
+  // the admin browser or another HTTP/1.1 client tries to reuse the TLS socket.
+  con->replace_header("Connection", "close");
   auto it = connections_.find(hdl);
   if (it == connections_.end()) return;
   CompleteHandshake(it->second, true);
@@ -1278,8 +1289,8 @@ void SignalServer::QueueAnnouncementNotifications() {
     if (stopping_) return;
     for (const auto& entry : connections_) {
       const auto& state = entry.second;
-      if (state->alive && state->authenticated &&
-          state->device_id.rfind("C-", 0) != 0) {
+      if (state->alive && state->authenticated && state->device_id.rfind("C-", 0) != 0 &&
+          device_db_manager_->HasAccount(transmission_manager_->GetVerifiedDeviceId(state->handle))) {
         state->announcement_page = 0;
         pending_announcements_.try_emplace(state->id, state);
       }
@@ -1305,6 +1316,7 @@ void SignalServer::ScheduleAnnouncementNotification() {
     auto con = server_.get_con_from_hdl(state->handle, ec);
     if (ec || !state->alive || !state->authenticated ||
         state->device_id.rfind("C-", 0) == 0 ||
+        !device_db_manager_->HasAccount(transmission_manager_->GetVerifiedDeviceId(state->handle)) ||
         con->get_state() != websocketpp::session::state::open) {
       pending_announcements_.erase(it);
     } else if (con->get_buffered_amount() < 64 * 1024) {
@@ -1613,6 +1625,13 @@ void SignalServer::ProcessMessage(
       state->valid_signal_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
           Clock::now().time_since_epoch()).count();
     };
+    // The device-key handshake bootstraps enrollment. Join and TURN return
+    // their own protocol-specific rejection to clients awaiting those replies.
+    if (type != "login" && type != "account_request" && type != "join_transmission" &&
+        type != "turn_credentials" && type != "query_user_id_list" &&
+        !device_db_manager_->HasAccount(transmission_manager_->GetVerifiedDeviceId(hdl))) {
+      return;
+    }
     if (NotificationService::IsClientMessage(type)) {
       const auto device = transmission_manager_->GetUserId(hdl);
       if (!device.empty() && device.rfind("C-", 0) != 0) {
@@ -1632,6 +1651,9 @@ void SignalServer::ProcessMessage(
     };
     bool valid = false;
     switch (HASH_STRING_PIECE(type.c_str())) {
+      case "account_request"_H:
+        valid = signal_negotiation_->AccountRequest(hdl, j, state->source_address, dispatch);
+        break;
       case "login"_H:
         signal_negotiation_->login_user(
             hdl, j, state->source_address, dispatch, [this, hdl, j] {
@@ -1657,12 +1679,10 @@ void SignalServer::ProcessMessage(
         valid = signal_negotiation_->disconnect_peer(hdl, j);
         break;
       case "query_user_id_list"_H:
-        valid = signal_negotiation_->query_user_id_list(hdl, j, state->source_address,
-                                                dispatch);
+        valid = signal_negotiation_->query_user_id_list(hdl, j);
         break;
       case "join_transmission"_H:
-        valid = signal_negotiation_->join_transmission(hdl, j, state->source_address,
-                                               dispatch);
+        valid = signal_negotiation_->join_transmission(hdl, j, state->source_address);
         break;
       case "join_first_frame"_H:
         valid = signal_negotiation_->FirstFrame(hdl, j);
@@ -1707,7 +1727,9 @@ void SignalServer::ProcessMessage(
         std::vector<std::string> device_ids;
         if (j.contains("devices") && j["devices"].is_array()) {
           for (auto& v : j["devices"]) {
-            if (v.is_string()) device_ids.push_back(v.get<std::string>());
+            if (v.is_string() && device_db_manager_->SameAccount(
+                    transmission_manager_->GetVerifiedDeviceId(hdl), v.get_ref<const std::string&>()))
+              device_ids.push_back(v.get<std::string>());
           }
         }
         if (presence_manager_) {

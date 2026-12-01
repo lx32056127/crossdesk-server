@@ -55,12 +55,8 @@ class SignalNegotiation {
                   std::function<void()> on_login = {});
   bool leave_transmission(websocketpp::connection_hdl hdl, const json& j);
   bool disconnect_peer(websocketpp::connection_hdl hdl, const json& j);
-  bool query_user_id_list(websocketpp::connection_hdl hdl, const json& j,
-                          const std::string& source_address = "",
-                          const CredentialDispatch& dispatch = {});
-  bool join_transmission(websocketpp::connection_hdl hdl, const json& j,
-                         const std::string& source_address = "",
-                         const CredentialDispatch& dispatch = {});
+  bool query_user_id_list(websocketpp::connection_hdl hdl, const json& j);
+  bool join_transmission(websocketpp::connection_hdl hdl, const json& j, const std::string& source_address = "");
   void TickJoinDeliveries(const std::function<void(websocketpp::connection_hdl)>& probe);
   void ForgetSignalingHandle(websocketpp::connection_hdl hdl);
   bool FirstFrame(websocketpp::connection_hdl guest, const json& report);
@@ -77,6 +73,8 @@ class SignalNegotiation {
   bool turn_credentials(websocketpp::connection_hdl hdl, const json& j);
   bool client_info(websocketpp::connection_hdl hdl, const json& j);
   bool revoke_reconnect_credential(websocketpp::connection_hdl hdl);
+  bool AccountRequest(websocketpp::connection_hdl hdl, const json& request,
+                      const std::string& source, const CredentialDispatch& dispatch);
   void OnTemporaryControllerDisconnect(const std::string& user_id);
   void ForgetPasswordChangeResults(const std::string& device_id);
   void SetSessionRecovery(SessionRecovery* recovery) { recovery_ = recovery; }

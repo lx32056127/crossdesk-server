@@ -109,7 +109,9 @@ bool SessionRecovery::ConfirmLegacy(const Ticket& ticket) {
   const auto guest_hdl = transmission_->GetWsHandle(ticket.guest);
   if (host_hdl.expired() || guest_hdl.expired() ||
       transmission_->GetUserId(host_hdl) != ticket.host ||
-      transmission_->GetUserId(guest_hdl) != ticket.guest) return false;
+      transmission_->GetUserId(guest_hdl) != ticket.guest ||
+      transmission_->GetVerifiedDeviceId(host_hdl) != ticket.tx ||
+      !db_->SameAccount(ticket.tx, transmission_->GetVerifiedDeviceId(guest_hdl))) return false;
   // Keep legacy presence recovery separate from authorization: C- identities
   // alone must never restore a room's guest socket or bypass its password.
   return db_->StartRemoteControlSession(ticket.tx, ticket.host, ticket.guest);
@@ -182,7 +184,8 @@ bool SessionRecovery::Report(websocketpp::connection_hdl hdl, const nlohmann::js
   const auto token = msg["token"].get<std::string>();
   if (token.size() != ticket.token.size() ||
       CRYPTO_memcmp(token.data(), ticket.token.data(), token.size()) != 0 ||
-      (user != ticket.host && user != ticket.guest) || !Exists(ticket) ||
+      (user != ticket.host && user != ticket.guest) ||
+      transmission_->GetVerifiedDeviceId(hdl).empty() || !Exists(ticket) ||
       (ticket.recovering && Now() > ticket.deadline)) return false;
   if (!msg["alive"].get<bool>()) {
     transmission_->ReleaseGuestFromTransmission(ticket.guest, ticket.tx);
@@ -203,11 +206,16 @@ bool SessionRecovery::Report(websocketpp::connection_hdl hdl, const nlohmann::js
   if (ticket.host_ready && ticket.guest_ready &&
       !ticket.host_hdl.expired() && !ticket.guest_hdl.expired() &&
       transmission_->GetUserId(ticket.host_hdl) == ticket.host &&
-      transmission_->GetUserId(ticket.guest_hdl) == ticket.guest) {
+      transmission_->GetUserId(ticket.guest_hdl) == ticket.guest &&
+      transmission_->GetVerifiedDeviceId(ticket.host_hdl) == ticket.tx &&
+      db_->SameAccount(ticket.tx, transmission_->GetVerifiedDeviceId(ticket.guest_hdl))) {
     if (!transmission_->IsTransmissionExist(ticket.tx))
       transmission_->BindHostToTransmission(ticket.host, ticket.tx);
     if (transmission_->BindGuestToTransmission(ticket.guest, ticket.tx, ticket.guest_hdl)) {
-      if (!db_->StartRemoteControlSession(ticket.tx, ticket.host, ticket.guest)) return false;
+      if (!db_->StartRemoteControlSession(ticket.tx, ticket.host, ticket.guest)) {
+        transmission_->ReleaseGuestFromTransmission(ticket.guest, ticket.tx);
+        return false;
+      }
       ticket.recovering = false;
       const nlohmann::json ack = {{"type", "session_resumed"},
           {"transmission_id", ticket.tx}, {"guest_id", ticket.guest}};

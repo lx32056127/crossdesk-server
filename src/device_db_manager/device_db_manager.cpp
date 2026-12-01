@@ -164,13 +164,13 @@ bool ColumnExists(sqlite3* db, const std::string& table,
 }
 
 void EnsureIntegerColumn(sqlite3* db, const std::string& table,
-                         const std::string& column) {
+                         const std::string& column, int default_value = 0) {
   if (ColumnExists(db, table, column)) {
     return;
   }
 
   std::string sql = "ALTER TABLE " + table + " ADD COLUMN " + column +
-                    " INTEGER NOT NULL DEFAULT 0;";
+                    " INTEGER NOT NULL DEFAULT " + std::to_string(default_value) + ";";
   char* err_msg = nullptr;
   if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &err_msg) != SQLITE_OK) {
     std::string error = SqliteExecError(db, err_msg);
@@ -360,6 +360,8 @@ void DeviceDBManager::InitDB() {
   }
 
   EnsureTextColumn(db_, "devices", "login_public_key");
+  InitAccounts();
+  EnsureIntegerColumn(db_, "account_invites", "remaining", 1);
   ExecuteSchemaStatement(db_,
       "BEGIN IMMEDIATE;"
       // Old device rules refer to password targets, not authenticated sources.
@@ -1011,6 +1013,8 @@ RetentionCleanupResult DeviceDBManager::CleanupExpiredDevices(
         "WHERE d.device_id IN (e.device_id, 'C-' || e.device_id) "
         "AND d.retention_started_at >= ?1 AND NOT EXISTS "
         "(SELECT 1 FROM device_presence p WHERE p.device_id = d.device_id)) "
+        "AND NOT EXISTS (SELECT 1 FROM account_devices a "
+        "WHERE a.device IN (e.device_id, 'C-' || e.device_id)) "
         "AND NOT EXISTS (SELECT 1 FROM remote_control_sessions s "
         "WHERE s.normalized_host_id = e.device_id "
         "OR s.normalized_guest_id = e.device_id) "

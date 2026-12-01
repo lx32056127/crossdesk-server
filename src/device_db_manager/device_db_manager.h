@@ -210,8 +210,24 @@ class DeviceDBManager {
                       const std::vector<std::string>& device_ids);
   std::vector<std::string> GetUserDevices(const std::string& user_id);
 
+  std::string CreateAccountInvite(int max_uses);
+  std::optional<DevicePasswordRecord> AccountPassword(const std::string& name);
+  bool BindAccountDevice(const std::string& name, const std::string& device,
+                         const DevicePasswordRecord& password, const std::string& invite,
+                         const std::string& label);
+  nlohmann::json AccountDevices(const std::string& device);
+  struct RevokedSession { std::string transmission, host, guest; };
+  bool ManageAccountDevice(const std::string& source, const std::string& target,
+                           const std::optional<std::string>& new_label,
+                           std::vector<RevokedSession>& revoked);
+  bool HasAccount(const std::string& device);
+  std::vector<std::pair<std::string, std::string>> SessionPeers(const std::string& user,
+                                                                const std::string& device);
+  bool SameAccount(const std::string& source, const std::string& target);
+
  private:
   void InitDB();
+  void InitAccounts();
   std::string GenerateDeviceId();
   bool DeviceIdExists(const std::string& device_id);
   int64_t GetRuntimeLastSeen();

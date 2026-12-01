@@ -570,8 +570,12 @@ bool SignalNegotiation::client_info(websocketpp::connection_hdl hdl,
     return true;
   }
 
-  if (!device_db_manager_->UpdateDeviceClientInfo(user_id, version,
-                                                   platform)) {
+  std::string device_name;
+  if (j.contains("device_name") &&
+      (!GetStringField(j, "device_name", device_name) || device_name.size() > 255 ||
+       std::any_of(device_name.begin(), device_name.end(), [](unsigned char c) { return c < 32 || c == 127; })))
+    return false;
+  if (!device_db_manager_->UpdateDeviceClientInfo(user_id, version, platform, device_name)) {
     LOG_ERROR("Failed to store client information for [{}]", user_id);
     return false;
   }

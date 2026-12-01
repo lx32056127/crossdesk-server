@@ -153,7 +153,7 @@ bool DeviceDBManager::BindAccountDevice(const std::string& name, const std::stri
 
 nlohmann::json DeviceDBManager::AccountDevices(const std::string& device) {
   std::lock_guard<std::recursive_mutex> lock(db_mutex_);
-  Statement query(db_, "SELECT a.owner,a.device,a.label,COALESCE(p.online,0) "
+  Statement query(db_, "SELECT a.owner,a.device,COALESCE(NULLIF(a.label,''),p.device_name,''),COALESCE(p.online,0) "
       "FROM account_devices a LEFT JOIN device_presence p ON p.device_id=a.device "
       "WHERE a.owner=(SELECT owner FROM account_devices WHERE device=?1) ORDER BY a.label,a.device");
   query.Bind(1, device);

@@ -137,7 +137,8 @@ class DeviceDBManager {
   bool SetDeviceOnline(const std::string& device_id, bool online);
   bool UpdateDeviceClientInfo(const std::string& device_id,
                               const std::string& client_version,
-                              const std::string& client_platform);
+                              const std::string& client_platform,
+                              const std::string& device_name = {});
   bool RecordRuntimeHeartbeat();
   // Calendar-day controller counts, available only through the admin API.
   nlohmann::json GetDailyControllerStats();

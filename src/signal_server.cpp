@@ -1627,9 +1627,11 @@ void SignalServer::ProcessMessage(
     };
     // The device-key handshake bootstraps enrollment. Join and TURN return
     // their own protocol-specific rejection to clients awaiting those replies.
-    if (type != "login" && type != "account_request" && type != "join_transmission" &&
+    const auto verified_device = transmission_manager_->GetVerifiedDeviceId(hdl);
+    const bool device_metadata = type == "client_info" && !verified_device.empty();
+    if (!device_metadata && type != "login" && type != "account_request" && type != "join_transmission" &&
         type != "turn_credentials" && type != "query_user_id_list" &&
-        !device_db_manager_->HasAccount(transmission_manager_->GetVerifiedDeviceId(hdl))) {
+        !device_db_manager_->HasAccount(verified_device)) {
       return;
     }
     if (NotificationService::IsClientMessage(type)) {

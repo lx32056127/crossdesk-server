@@ -448,6 +448,7 @@ void DeviceDBManager::InitDB() {
   EnsureIntegerColumn(db_, "device_presence", "online_since");
   EnsureTextColumn(db_, "device_presence", "client_version");
   EnsureTextColumn(db_, "device_presence", "client_platform");
+  EnsureTextColumn(db_, "device_presence", "device_name");
 
   const char* sql_presence_backfill =
       "UPDATE device_presence SET online_since = updated_at "
@@ -1146,7 +1147,7 @@ bool DeviceDBManager::SetDeviceOnline(const std::string& device_id,
 
 bool DeviceDBManager::UpdateDeviceClientInfo(
     const std::string& device_id, const std::string& client_version,
-    const std::string& client_platform) {
+    const std::string& client_platform, const std::string& device_name) {
   std::lock_guard<std::recursive_mutex> lock(db_mutex_);
   if (db_ == nullptr) {
     LOG_ERROR("Database is not initialized in UpdateDeviceClientInfo.");
@@ -1163,11 +1164,12 @@ bool DeviceDBManager::UpdateDeviceClientInfo(
 
   const char* sql =
       "INSERT INTO device_presence "
-      "(device_id, online, updated_at, client_version, client_platform) "
-      "VALUES (?, 0, CAST(strftime('%s','now') AS INTEGER), ?, ?) "
+      "(device_id, online, updated_at, client_version, client_platform, device_name) "
+      "VALUES (?, 0, CAST(strftime('%s','now') AS INTEGER), ?, ?, ?) "
       "ON CONFLICT(device_id) DO UPDATE SET "
       "client_version=excluded.client_version, "
-      "client_platform=excluded.client_platform;";
+      "client_platform=excluded.client_platform, "
+      "device_name=COALESCE(NULLIF(excluded.device_name,''),device_presence.device_name);";
 
   sqlite3_stmt* stmt = nullptr;
   if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -1176,6 +1178,7 @@ bool DeviceDBManager::UpdateDeviceClientInfo(
   sqlite3_bind_text(stmt, 1, device_id.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_text(stmt, 2, client_version.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_text(stmt, 3, platform.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_text(stmt, 4, device_name.c_str(), -1, SQLITE_TRANSIENT);
   const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
   sqlite3_finalize(stmt);
   if (ok && !platform.empty()) UpdateDailyControllerKind(device_id, platform);

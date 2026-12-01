@@ -149,15 +149,6 @@ bool SignalNegotiation::AddTurnCredentials(json& message,
   return true;
 }
 
-void SignalNegotiation::AddLoginIceConfig(json& message, const json& request,
-                                          const std::string& user_id) const {
-  if (ice_config_issuer_) message["ice_config_version"] = 1;
-  const auto version = request.find("ice_config_version");
-  if (!ice_config_issuer_ || version == request.end() ||
-      !version->is_number_integer() || *version != 1)
-    AddTurnCredentials(message, user_id);
-}
-
 void SignalNegotiation::AddConnectionIceConfig(
     json& message, const std::string& user_id) const {
   if (ice_config_issuer_) {
@@ -505,7 +496,7 @@ bool SignalNegotiation::CompleteLogin(websocketpp::connection_hdl hdl,
           *rev >= 0 && *rev <= INT64_MAX ? *rev : json(-1);
     }
     AddLoginCapabilities(hdl, j, message);
-    AddLoginIceConfig(message, j, ret_host_id);
+    if (ice_config_issuer_) message["ice_config_version"] = 1;
     send_msg_(hdl, message);
     if (!verified_login_key.empty() && !IsTemporaryControllerId(ret_host_id)) {
       auto account = device_db_manager_->AccountDevices(ret_host_id);
@@ -536,7 +527,7 @@ bool SignalNegotiation::CompleteLogin(websocketpp::connection_hdl hdl,
         {"type", "login"}, {"user_id", host_id}, {"status", "success"}};
     if (!verified_login_key.empty()) message["device_key_version"] = 1;
     AddLoginCapabilities(hdl, j, message);
-    AddLoginIceConfig(message, j, host_id);
+    if (ice_config_issuer_) message["ice_config_version"] = 1;
     send_msg_(hdl, message);
   }
 
@@ -1186,12 +1177,23 @@ void SignalNegotiation::ForgetPasswordChangeResults(const std::string& device_id
 
 bool SignalNegotiation::turn_credentials(websocketpp::connection_hdl hdl,
                                          const json& j) {
-  (void)j;
   json message = {{"type", "turn_credentials"}};
-  const std::string user_id = transmission_manager_->GetUserId(hdl);
-  if (user_id.empty()) {
+  const auto user_id = transmission_manager_->GetUserId(hdl);
+  const auto device = transmission_manager_->GetVerifiedDeviceId(hdl);
+  bool active = false;
+  const auto requested = j.value("transmission_id", "");
+  if (!device.empty()) {
+    for (const auto& [room, peer] : device_db_manager_->SessionPeers(user_id, device)) {
+      if ((requested.empty() || requested == room) && IsAuthorizedPeerSignal(hdl, user_id, peer, room)) {
+        active = true;
+        break;
+      }
+    }
+  }
+  if (!active) {
     message["status"] = "fail";
-    message["reason"] = "Not authenticated";
+    message["reason"] = "An active same-account session is required";
+    message["error_code"] = "SESSION_REQUIRED";
   } else if (AddTurnCredentials(message, user_id)) {
     message["status"] = "success";
   } else {

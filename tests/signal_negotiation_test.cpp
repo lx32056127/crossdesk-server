@@ -64,8 +64,8 @@ int main() {
              "offline host join response has user_join_transmission type");
       expect(sent_messages[0].value("status", "") == "failed",
              "offline host join response fails");
-      expect(sent_messages[0].value("reason", "") == "Remote unavailable",
-             "offline host join response reports remote unavailable");
+      expect(sent_messages[0].value("error_code", "") == "ACCOUNT_REQUIRED",
+             "unbound controller cannot use a device password");
     }
 
     sent_messages.clear();
@@ -146,32 +146,17 @@ int main() {
       const json& response = sent_messages[0];
       expect(response.value("status", "") == "success",
              "valid device password login succeeds");
-      expect(response.contains("turn") && response["turn"].is_object(),
-             "successful login includes dynamic TURN credentials");
-      if (response.contains("turn") && response["turn"].is_object()) {
-        const json& turn = response["turn"];
-        expect(turn.value("host", "") == "turn.example.com",
-               "TURN response includes configured public host");
-        expect(turn.value("port", 0) == 3478,
-               "TURN response includes configured port");
-        const std::string username = turn.value("username", "");
-        expect(username.size() > offline_host.device_id.size() + 1 &&
-                   username.substr(username.size() -
-                                   offline_host.device_id.size() - 1) ==
-                       ":" + offline_host.device_id,
-               "TURN username is scoped to the authenticated device");
-        expect(!turn.value("password", "").empty(),
-               "TURN response includes a temporary password");
-      }
+      expect(!response.contains("turn") && !response.contains("ice"),
+             "device login does not issue relay credentials");
     }
 
     sent_messages.clear();
     negotiation.turn_credentials(authenticated_hdl,
                                  {{"type", "turn_credentials"}});
     expect(sent_messages.size() == 1 &&
-               sent_messages[0].value("status", "") == "success" &&
-               sent_messages[0].contains("turn"),
-           "authenticated client can explicitly refresh TURN credentials");
+               sent_messages[0].value("error_code", "") == "SESSION_REQUIRED" &&
+               !sent_messages[0].contains("turn"),
+           "idle device cannot refresh TURN credentials");
 
     sent_messages.clear();
     negotiation.change_password(

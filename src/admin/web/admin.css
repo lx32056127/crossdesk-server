@@ -456,3 +456,9 @@ tbody tr:last-child > td { border-bottom: 0; }
   .metric-session .metric-values dd { font-size: 24px; }
   .metric-session #recovery-count { grid-column: 2; }
 }
+
+.invite-panel { margin-bottom: 16px; padding: 20px; }
+.invite-panel form, #invite-result { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+#account-invite-quantity { width: 7em; }
+#account-invite-output { width: min(100%, 36ch); font-family: monospace; }
+.invite-panel [role="status"]:empty, .invite-panel [role="alert"]:empty { display: none; }

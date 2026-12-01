@@ -70,6 +70,13 @@
       'Overview': '运行概览',
       'Data management': '数据管理',
       'About': '关于',
+      'Invitation codes': '邀请码管理', 'Accounts per code': '可注册账号数', 'Create code': '创建邀请码',
+      'Codes expire after 24 hours. Copy the new code before leaving this page.': '邀请码 24 小时内有效，请在离开页面前复制新码。',
+      'New code': '新邀请码', 'Copy code': '复制邀请码', 'Active codes': '有效邀请码',
+      'Reference': '编号', 'Uses left': '剩余名额', 'Expires': '到期时间', 'Revoke code': '撤销',
+      'Revoke code {ref}?': '确定撤销编号 {ref} 的邀请码吗？', 'Code revoked.': '邀请码已撤销。',
+      'Code created.': '邀请码已创建。', 'Code copied.': '邀请码已复制。', 'Select and copy the code.': '请手动复制已选中的邀请码。',
+      'No active codes': '暂无有效邀请码', 'Unable to manage invitation codes.': '操作失败，请刷新邀请码后重试。',
       'Device registration, client presence and remote session services for CrossDesk.': '为 CrossDesk 提供设备注册、在线状态和远程会话服务。',
       'Server version': '服务端版本',
       'License': '开源许可证',
@@ -278,6 +285,7 @@
       updateLiveDurations();
       renderDataPreview();
       renderAnnouncements();
+      renderInvites();
       renderRisk();
     }
 
@@ -292,8 +300,8 @@
     const dashboardNav = document.getElementById('dashboard-nav');
     const pagePath = window.location.pathname.replace(/\/$/, '');
     const currentPage = pagePath === '/admin/risk' ? 'risk' : pagePath === '/admin/announcements' ? 'announcements' : pagePath === '/admin/data' ? 'data'
-      : pagePath === '/admin/about' ? 'about' : 'overview';
-    const pageLabels = {risk: 'Risk controls', overview: 'Overview', data: 'Data management', about: 'About', announcements: 'Announcements'};
+      : pagePath === '/admin/invites' ? 'invites' : pagePath === '/admin/about' ? 'about' : 'overview';
+    const pageLabels = {invites: 'Invitation codes', risk: 'Risk controls', overview: 'Overview', data: 'Data management', about: 'About', announcements: 'Announcements'};
 
     function updateDocumentTitle() {
       const title = loginView.classList.contains('hidden') ? pageLabels[currentPage] : 'Admin Login';
@@ -346,6 +354,7 @@
       document.getElementById('about-server-version').textContent = document.getElementById('server-version').textContent;
       setMessage('dashboard-error', '');
       updateDocumentTitle();
+      if (currentPage === 'invites') loadInvites();
       if (currentPage === 'announcements') loadAnnouncements();
       if (currentPage === 'risk') { loadRisk(); if (!listTimer) listTimer = setInterval(loadRisk, 5000); }
       if (currentPage === 'overview') {
@@ -356,6 +365,12 @@
     }
 
     function showLogin(message, values = {}) {
+      ++inviteLoadSerial;
+      inviteItems = [];
+      document.getElementById('account-invite-output').value = '';
+      document.getElementById('invite-result').classList.add('hidden');
+      setMessage('invite-status', '');
+      renderInvites();
       document.getElementById('auth-loading').classList.add('hidden');
       resetDeviceData();
       expandedDevices.clear();
@@ -1575,7 +1590,7 @@
         risk_rule_not_saved: 'Unable to save the rule. The rule limit may have been reached.'};
       setMessage('risk-error', messages[error.message] || 'Unable to load or update risk controls. Refresh and retry.');
     }
-    async function riskRequest(url, options = {}) {
+    async function adminRequest(url, options = {}) {
       const response = await fetch(url, {...options, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000)});
       if (response.status === 401) { showLogin(''); throw new Error('unauthorized'); }
       const result = await response.json();
@@ -1589,7 +1604,7 @@
       try {
         const params = new URLSearchParams({offset: riskOffset, search: riskElement('search').value.trim(),
           scope: riskElement('filter-scope').value, kind: riskElement('filter-kind').value});
-        const data = await riskRequest(`/api/admin/risk?${params}`);
+        const data = await adminRequest(`/api/admin/risk?${params}`);
         if (serial !== riskSerial || !loginView.classList.contains('hidden')) return;
         riskItems = data.items; riskTotal = data.total; riskOffset = data.offset; riskStale = false;
         for (const field of ['total', 'restricted', 'manual']) riskElement(field).textContent = data[field];
@@ -1604,8 +1619,8 @@
       riskElement('form').querySelectorAll('button,input,select').forEach(element => element.disabled = true);
       renderRisk(); setMessage('risk-error', ''); setMessage('risk-status', '');
       try {
-        const session = await riskRequest('/api/admin/data-session');
-        await riskRequest('/api/admin/risk', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CrossDesk-CSRF': session.csrf_token}, body: JSON.stringify(body)});
+        const session = await adminRequest('/api/admin/data-session');
+        await adminRequest('/api/admin/risk', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CrossDesk-CSRF': session.csrf_token}, body: JSON.stringify(body)});
         if (!loginView.classList.contains('hidden')) return;
         if (body.action === 'restrict') { riskElement('target').value = ''; riskElement('reason').value = ''; riskOffset = 0; }
         setMessage('risk-status', body.action === 'restrict' ? 'Restriction saved.' : 'Restriction cleared. New failures can trigger limits again.');
@@ -1621,6 +1636,80 @@
       mutateRisk({action: 'restrict', scope: riskElement('scope').value, target: riskElement('target').value.trim(),
         duration_seconds: Number(riskElement('duration').value), reason: riskElement('reason').value.trim()});
     });
+    let inviteItems = [];
+    let inviteLoadSerial = 0;
+    function renderInvites() {
+      const rows = document.getElementById('invite-list');
+      rows.replaceChildren();
+      for (const item of inviteItems) {
+        const row = rows.insertRow();
+        const ref = item.id.slice(0, 12);
+        for (const value of [ref, item.remaining, formatTime(item.expires)])
+          row.insertCell().textContent = value;
+        const revoke = document.createElement('button');
+        revoke.type = 'button';
+        revoke.textContent = t('Revoke code');
+        revoke.addEventListener('click', () => {
+          if (confirm(t('Revoke code {ref}?', {ref}))) mutateInvite(revoke, {id: item.id});
+        });
+        row.insertCell().append(revoke);
+      }
+      if (!inviteItems.length) {
+        const cell = rows.insertRow().insertCell();
+        cell.colSpan = 4;
+        cell.textContent = t('No active codes');
+      }
+    }
+
+    async function loadInvites() {
+      const serial = ++inviteLoadSerial;
+      try {
+        const result = await adminRequest('/api/admin/account-invites');
+        if (serial !== inviteLoadSerial) return;
+        inviteItems = result.items;
+        renderInvites();
+        setMessage('invite-list-error', '');
+      } catch (error) {
+        if (serial === inviteLoadSerial) setMessage('invite-list-error', 'Unable to manage invitation codes.');
+      }
+    }
+
+    async function mutateInvite(button, body) {
+      button.disabled = true;
+      try {
+        const session = await adminRequest('/api/admin/data-session');
+        const result = await adminRequest('/api/admin/account-invites' + (body.id ? '/revoke' : ''), {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-CrossDesk-CSRF': session.csrf_token},
+          body: JSON.stringify(body)
+        });
+        if (!loginView.classList.contains('hidden')) return;
+        if (result.invite) {
+          document.getElementById('account-invite-output').value = result.invite;
+          document.getElementById('invite-result').classList.remove('hidden');
+        } else {
+          document.getElementById('account-invite-output').value = '';
+          document.getElementById('invite-result').classList.add('hidden');
+        }
+        setMessage('invite-status', result.invite ? 'Code created.' : 'Code revoked.');
+      } catch (error) {
+        if (error.message !== 'unauthorized') setMessage('invite-status', 'Unable to manage invitation codes.');
+      } finally {
+        button.disabled = false;
+        if (loginView.classList.contains('hidden')) await loadInvites();
+      }
+    }
+
+    document.getElementById('invite-refresh').addEventListener('click', loadInvites);
+    document.getElementById('invite-form').addEventListener('submit', event => {
+      event.preventDefault();
+      mutateInvite(event.currentTarget.querySelector('button'), {quantity: document.getElementById('account-invite-quantity').valueAsNumber});
+    });
+    document.getElementById('invite-copy').addEventListener('click', async () => {
+      const input = document.getElementById('account-invite-output');
+      try { await navigator.clipboard.writeText(input.value); setMessage('invite-status', 'Code copied.'); }
+      catch { input.focus(); input.select(); setMessage('invite-status', 'Select and copy the code.'); }
+    });
+
     riskElement('refresh').addEventListener('click', loadRisk);
     riskElement('prev').addEventListener('click', () => { ++riskSerial; riskOffset = Math.max(0, riskOffset - 50); loadRisk(); });
     riskElement('next').addEventListener('click', () => { ++riskSerial; riskOffset += 50; loadRisk(); });

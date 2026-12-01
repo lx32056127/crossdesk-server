@@ -47,7 +47,7 @@ std::string ResourceQuery(const std::string& resource) {
 bool IsAdminPagePath(std::string path) {
   if (!path.empty() && path.back() == '/') path.pop_back();
   return path == "/admin" || path == "/admin/overview" ||
-         path == "/admin/data" || path == "/admin/about" ||
+         path == "/admin/data" || path == "/admin/invites" || path == "/admin/about" ||
          path == "/admin/announcements" || path == "/admin/risk";
 }
 
@@ -374,6 +374,35 @@ AdminHttpResponse AdminController::Handle(const AdminHttpRequest& request) {
 
   if (!IsAuthorized(request)) {
     return ErrorResponse(401, "unauthorized");
+  }
+  if (path == "/api/admin/account-invites" || path == "/api/admin/account-invites/revoke") {
+    const bool revoke = path == "/api/admin/account-invites/revoke";
+    if (!revoke && request.method == "GET")
+      return JsonResponse(200, {{"items", db_->ListAccountInvites()}});
+    if (request.method != "POST") return ErrorResponse(405, "method_not_allowed");
+    const auto session = AdminAuth::ExtractCookie(request.cookie, kSessionCookieName);
+    if (!auth_->ValidateCsrf(session, request.csrf_token)) return ErrorResponse(403, "invalid_csrf");
+    if (revoke) {
+      const auto body = nlohmann::json::parse(request.body, nullptr, false);
+      if (!body.is_object() || !body.contains("id") || !body["id"].is_string())
+        return ErrorResponse(400, "invalid_invite_id");
+      const auto id = body["id"].get<std::string>();
+      if (id.size() != 64 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
+        return ErrorResponse(400, "invalid_invite_id");
+      if (!db_->RevokeAccountInvite(id)) return ErrorResponse(404, "invite_unavailable");
+      return JsonResponse(200, {{"revoked", true}});
+    }
+    int quantity = 1;  // Older admin clients send an empty body.
+    if (!request.body.empty()) {
+      const auto body = nlohmann::json::parse(request.body, nullptr, false);
+      if (!body.is_object() || !body.contains("quantity")) return ErrorResponse(400, "invalid_quantity");
+      const auto& value = body.at("quantity");
+      if (!value.is_number_integer() || value < 1 || value > std::numeric_limits<int>::max())
+        return ErrorResponse(400, "invalid_quantity");
+      quantity = value.get<int>();
+    }
+    return JsonResponse(201, {{"invite", db_->CreateAccountInvite(quantity)},
+                              {"quantity", quantity}, {"expires_in", 86400}});
   }
 
   if (path == "/api/admin/risk") return HandleRiskControl(request);

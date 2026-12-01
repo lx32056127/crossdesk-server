@@ -210,6 +210,8 @@ class DeviceDBManager {
                       const std::vector<std::string>& device_ids);
   std::vector<std::string> GetUserDevices(const std::string& user_id);
 
+  nlohmann::json ListAccountInvites();
+  bool RevokeAccountInvite(const std::string& id);
   std::string CreateAccountInvite(int max_uses);
   std::optional<DevicePasswordRecord> AccountPassword(const std::string& name);
   bool BindAccountDevice(const std::string& name, const std::string& device,

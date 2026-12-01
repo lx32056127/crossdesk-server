@@ -34,6 +34,7 @@ class Statement {
     const auto* text = sqlite3_column_text(stmt_.get(), i);
     return text ? reinterpret_cast<const char*>(text) : "";
   }
+  int64_t Number(int i) const { return sqlite3_column_int64(stmt_.get(), i); }
   bool Flag(int i) const { return sqlite3_column_int(stmt_.get(), i) != 0; }
  private:
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt_{nullptr, sqlite3_finalize};
@@ -87,6 +88,25 @@ std::string DeviceDBManager::CreateAccountInvite(int max_uses) {
   insert.Bind(2, max_uses);
   insert.Row();
   return code;
+}
+
+nlohmann::json DeviceDBManager::ListAccountInvites() {
+  std::lock_guard<std::recursive_mutex> lock(db_mutex_);
+  Statement query(db_, "SELECT digest,expires,remaining FROM account_invites "
+                       "WHERE remaining>0 AND expires>unixepoch() ORDER BY expires DESC,rowid DESC");
+  auto items = nlohmann::json::array();
+  while (query.Row()) {
+    items.push_back({{"id", query.Text(0)}, {"expires", query.Number(1)}, {"remaining", query.Number(2)}});
+  }
+  return items;
+}
+
+bool DeviceDBManager::RevokeAccountInvite(const std::string& id) {
+  std::lock_guard<std::recursive_mutex> lock(db_mutex_);
+  Statement remove(db_, "DELETE FROM account_invites WHERE digest=?1 AND expires>unixepoch() AND remaining>0");
+  remove.Bind(1, id);
+  remove.Row();
+  return sqlite3_changes(db_) == 1;
 }
 
 std::optional<DevicePasswordRecord> DeviceDBManager::AccountPassword(const std::string& name) {

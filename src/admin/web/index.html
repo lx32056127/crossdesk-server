@@ -25,6 +25,7 @@
           <a href="/admin/data" data-page-link="data" data-i18n="Data management">Data management</a>
           <a href="/admin/risk" data-page-link="risk" data-i18n="Risk controls">Risk controls</a>
           <a href="/admin/announcements" data-page-link="announcements" data-i18n="Announcements">Announcements</a>
+          <a href="/admin/invites" data-page-link="invites" data-i18n="Invitation codes">Invitation codes</a>
           <a href="/admin/about" data-page-link="about" data-i18n="About">About</a>
         </nav>
         <div class="header-actions">
@@ -412,6 +413,34 @@
             </div>
           </section>
         </section>
+        <section class="hidden" data-page="invites" aria-labelledby="invite-title">
+          <div class="page-heading">
+            <h1 id="invite-title" data-i18n="Invitation codes">Invitation codes</h1>
+            <button type="button" id="invite-refresh" data-i18n="Refresh">Refresh</button>
+          </div>
+          <div class="panel invite-panel">
+            <form id="invite-form">
+              <label for="account-invite-quantity" data-i18n="Accounts per code">Accounts per code</label>
+              <input id="account-invite-quantity" type="number" min="1" max="2147483647" step="1" value="1" required>
+              <button type="submit" class="primary" data-i18n="Create code">Create code</button>
+            </form>
+            <p class="muted" data-i18n="Codes expire after 24 hours. Copy the new code before leaving this page.">Codes expire after 24 hours. Copy the new code before leaving this page.</p>
+            <div id="invite-result" class="hidden">
+              <input id="account-invite-output" readonly aria-label="New code" data-i18n-aria-label="New code">
+              <button type="button" id="invite-copy" data-i18n="Copy code">Copy code</button>
+            </div>
+            <p id="invite-status" role="status"></p>
+          </div>
+          <section class="panel invite-panel" aria-labelledby="invite-list-title">
+            <h2 id="invite-list-title" data-i18n="Active codes">Active codes</h2>
+            <div class="table-wrap"><table><thead><tr>
+              <th data-i18n="Reference">Reference</th><th data-i18n="Uses left">Uses left</th>
+              <th data-i18n="Expires">Expires</th><th data-i18n="Action">Action</th>
+            </tr></thead><tbody id="invite-list"></tbody></table></div>
+            <p id="invite-list-error" class="error" role="alert"></p>
+          </section>
+        </section>
+
         <section id="about-page" class="hidden" data-page="about" aria-labelledby="about-title">
           <div class="page-heading">
             <h1 id="about-title" data-i18n="About">About</h1>

@@ -34,17 +34,8 @@ jobs:
           docker compose --env-file .env.example config --quiet
 
   build:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-22.04
-            artifact_name: crossdesk_server-linux-amd64
-          - arch: arm64
-            runner: ubuntu-22.04-arm
-            artifact_name: crossdesk_server-linux-arm64
+    name: Build Linux x64 server
+    runs-on: ubuntu-22.04
 
     container:
       image: ubuntu:22.04
@@ -65,6 +56,7 @@ jobs:
             git \
             curl \
             unzip \
+            python3-venv \
             build-essential
 
       - name: Install xmake
@@ -74,7 +66,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends xmake
 
-      - name: Build ${{ matrix.arch }} binary
+      - name: Build Linux x64 binary
         env:
             XMAKE_GLOBALDIR: /data
             XMAKE_ROOT: y
@@ -85,212 +77,79 @@ jobs:
           BINARY_PATH="$(find build -type f -path '*/release/crossdesk_server' | head -n 1)"
           test -n "${BINARY_PATH}"
           mkdir -p dist
-          cp "${BINARY_PATH}" "./dist/${{ matrix.artifact_name }}"
+          cp "${BINARY_PATH}" "./dist/crossdesk_server-linux-amd64"
+
+      - name: Verify account registration, signed joins and revocation
+        shell: bash
+        env:
+          XMAKE_GLOBALDIR: /data
+          XMAKE_ROOT: y
+        run: |
+          xmake build --root credential_server_fixture
+          python3 -m venv "${RUNNER_TEMP}/account-test"
+          "${RUNNER_TEMP}/account-test/bin/pip" install requests cryptography 'websockets>=15'
+          "${RUNNER_TEMP}/account-test/bin/python" tests/account_integration.py build/linux/x86_64/release/credential_server_fixture
 
       - uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ./dist/${{ matrix.artifact_name }}
+          name: crossdesk_server-linux-amd64
+          path: ./dist/crossdesk_server-linux-amd64
           compression-level: 0
 
-  docker-build-check:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name != github.event.repository.default_branch }}
+  docker-image:
     needs: [validate-deployment, build]
     runs-on: ubuntu-22.04
-
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Download amd64 binary artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
         with:
           name: crossdesk_server-linux-amd64
           path: dist
-
-      - name: Prepare runtime binary path
+      - run: mv dist/crossdesk_server-linux-amd64 dist/crossdesk_server
+      - uses: docker/setup-buildx-action@v4
+      - name: Select image tags
+        id: image
         shell: bash
+        env:
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          mv ./dist/crossdesk_server-linux-amd64 ./dist/crossdesk_server
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Validate CrossDesk Docker image build
-        uses: docker/build-push-action@v6
+          push=false
+          tags=(crossdesk-server:ci)
+          if [[ -n "$DOCKERHUB_USERNAME" && "$HAS_TOKEN" == true ]]; then
+            repo="$DOCKERHUB_USERNAME/crossdesk-server"
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              push=true
+              tags=("$repo:$GITHUB_REF_NAME" "$repo:$GITHUB_REF_NAME-amd64" "$repo:latest" "$repo:latest-amd64")
+            elif [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]]; then
+              push=true
+              tags=("$repo:test" "$repo:test-amd64")
+            fi
+          fi
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          (IFS=,; echo "tags=${tags[*]}") >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        if: steps.image.outputs.push == 'true'
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/dockerfile
           platforms: linux/amd64
-          push: false
-          tags: crossdesk/crossdesk-server:ci
+          push: ${{ steps.image.outputs.push == 'true' }}
+          tags: ${{ steps.image.outputs.tags }}
           cache-from: type=gha,scope=crossdesk-server-amd64
           cache-to: type=gha,scope=crossdesk-server-amd64,mode=max
-
-  docker-test:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch }}
-    needs: [validate-deployment, build]
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-22.04
-            artifact_name: crossdesk_server-linux-amd64
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-22.04-arm
-            artifact_name: crossdesk_server-linux-arm64
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Download ${{ matrix.arch }} binary artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: dist
-
-      - name: Prepare runtime binary path
-        shell: bash
-        run: |
-          mv "./dist/${{ matrix.artifact_name }}" ./dist/crossdesk_server
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Push test Docker image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/dockerfile
-          platforms: ${{ matrix.platform }}
-          push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:test-${{ matrix.arch }}
-          cache-from: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:buildcache-test-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:buildcache-test-${{ matrix.arch }},mode=max
-
-  docker-test-manifest:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch }}
-    needs: docker-test
-    runs-on: ubuntu-22.04
-
-    steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Create test multi-arch manifest
-        shell: bash
-        run: |
-          IMAGE_NAME=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server
-
-          docker buildx imagetools create \
-            -t ${IMAGE_NAME}:test \
-            ${IMAGE_NAME}:test-amd64 \
-            ${IMAGE_NAME}:test-arm64
-
-  docker-release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [validate-deployment, build]
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-22.04
-            artifact_name: crossdesk_server-linux-amd64
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-22.04-arm
-            artifact_name: crossdesk_server-linux-arm64
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Download ${{ matrix.arch }} binary artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: dist
-
-      - name: Prepare runtime binary path
-        shell: bash
-        run: |
-          mv "./dist/${{ matrix.artifact_name }}" ./dist/crossdesk_server
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Push Docker image to Docker Hub
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/dockerfile
-          platforms: ${{ matrix.platform }}
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:${{ github.ref_name }}-${{ matrix.arch }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:latest-${{ matrix.arch }}
-          cache-from: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:buildcache-${{ matrix.arch }},mode=max
-
-  docker-manifest:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: docker-release
-    runs-on: ubuntu-22.04
-
-    steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Create multi-arch manifests
-        shell: bash
-        run: |
-          IMAGE_NAME=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server
-
-          docker buildx imagetools create \
-            -t ${IMAGE_NAME}:${GITHUB_REF_NAME} \
-            ${IMAGE_NAME}:${GITHUB_REF_NAME}-amd64 \
-            ${IMAGE_NAME}:${GITHUB_REF_NAME}-arm64
-
-          docker buildx imagetools create \
-            -t ${IMAGE_NAME}:latest \
-            ${IMAGE_NAME}:latest-amd64 \
-            ${IMAGE_NAME}:latest-arm64
+    outputs:
+      pushed: ${{ steps.image.outputs.push }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, docker-manifest]
+    needs: [build, docker-image]
     runs-on: ubuntu-22.04
 
     steps:
@@ -310,17 +169,17 @@ jobs:
           CROSSDESK_IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server
         run: |
           cp compose.yaml dist/compose.yaml
-          sed \
-            "s|^CROSSDESK_IMAGE=.*|CROSSDESK_IMAGE=${CROSSDESK_IMAGE_REPOSITORY}:${GITHUB_REF_NAME}|" \
-            .env.example > dist/env.example
-          grep -F "CROSSDESK_IMAGE=${CROSSDESK_IMAGE_REPOSITORY}:${GITHUB_REF_NAME}" dist/env.example
+          cp .env.example dist/env.example
+          if [[ "${{ needs.docker-image.outputs.pushed }}" == true ]]; then
+            sed -i "s|^CROSSDESK_IMAGE=.*|CROSSDESK_IMAGE=${CROSSDESK_IMAGE_REPOSITORY}:${GITHUB_REF_NAME}|" dist/env.example
+            sed -i '/^    build:$/,+2d' dist/compose.yaml
+          fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/crossdesk_server-linux-amd64
-            dist/crossdesk_server-linux-arm64
             dist/compose.yaml
             dist/env.example
           generate_release_notes: true

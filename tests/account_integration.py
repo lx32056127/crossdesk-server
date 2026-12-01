@@ -1,0 +1,228 @@
+"""Real WSS enrollment, ownership and invite tests against credential_server_fixture."""
+import asyncio
+import base64
+import hmac
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import ssl
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+import requests
+import websockets
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+
+async def receive(ws, kind):
+    while True:
+        data = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+        if data.get('type') == kind:
+            return data
+
+
+async def identity(url, tls, sockets, key=None, identity_id='', login_reply=None, resume=False):
+    ws = await websockets.connect(url, ssl=tls)
+    sockets.append(ws)
+    key = key or Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    proof = {'version': 1, 'public_key': public}
+    login = {'type': 'login', 'user_id': identity_id, 'device_key': proof}
+    if resume:
+        login['session_resume_version'] = 1
+    await ws.send(json.dumps(login))
+    nonce = (await receive(ws, 'login_challenge'))['nonce']
+    signed = json.dumps(['crossdesk.device-login.v1', identity_id, public, nonce], separators=(',', ':')).encode()
+    proof.update(nonce=nonce, signature=key.sign(signed).hex())
+    await ws.send(json.dumps(login))
+    reply = await receive(ws, 'login')
+    assert reply['status'] == 'success', reply
+    assert 'turn' not in reply and 'ice' not in reply
+    if login_reply is not None:
+        login_reply.update(reply)
+    if not identity_id.startswith('C-'):
+        state = await receive(ws, 'account_result')
+        assert state['operation'] == 'bootstrap' and 'account' in state
+    return ws, key, reply['user_id'].split('@')[0]
+
+
+async def account(ws, op, **fields):
+    await ws.send(json.dumps(dict(type='account_request', operation=op, **fields)))
+    return await receive(ws, 'account_result')
+
+
+async def run(binary, directory):
+    cert = directory / 'api.crossdesk.cn_bundle.crt'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-keyout', str(directory / 'api.crossdesk.cn.key'), '-out', str(cert)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0)); port = probe.getsockname()[1]
+    origin = 'https://127.0.0.1:' + str(port)
+    tls = ssl.create_default_context(cafile=str(cert))
+    admin = secrets.token_urlsafe(24)
+    turn_secret = secrets.token_hex(32)
+    env = dict(os.environ, ADMIN_USERNAME='tester', ADMIN_PASSWORD=admin,
+               COTURN_AUTH_SECRET=turn_secret,
+               CROSSDESK_ICE_SERVERS='[{"urls":["turn:127.0.0.1:23478?transport=udp"]}]')
+
+    def check_turn(reply, recipient):
+        credential = reply['turn']
+        expires, device, _ = credential['username'].split(':')
+        assert device == recipient and 0 < int(expires) - time.time() <= 3600
+        expected = hmac.digest(turn_secret.encode(), credential['username'].encode(), 'sha1')
+        assert hmac.compare_digest(credential['password'], base64.b64encode(expected).decode())
+        if 'ice' in reply:
+            assert reply['ice']['servers'][0]['credential'] == credential['password']
+
+    async def refresh(ws, recipient=None):
+        await ws.send(json.dumps({'type':'turn_credentials'}))
+        reply = await receive(ws, 'turn_credentials')
+        if recipient:
+            assert reply['status'] == 'success'
+            check_turn(reply, recipient)
+        else:
+            assert reply['status'] == 'fail' and 'turn' not in reply and 'ice' not in reply
+    sockets = []
+    # A pre-upgrade database may contain unexpired single-use invites.
+    legacy = secrets.token_hex(16)
+    with sqlite3.connect(directory / 'test.db') as db:
+        db.execute('CREATE TABLE account_invites(digest TEXT PRIMARY KEY,expires INTEGER NOT NULL)')
+        db.execute("INSERT INTO account_invites VALUES(?,strftime('%s','now')+86400)",
+                   (hashlib.sha256(legacy.encode()).hexdigest(),))
+    with (directory / 'log').open('w') as log:
+        async def start_server():
+            offset = log.tell()
+            proc = subprocess.Popen([binary, str(port), str(directory)], env=env, stdout=log, stderr=subprocess.STDOUT)
+            for _ in range(120):
+                with (directory / 'log').open() as reader:
+                    reader.seek(offset)
+                    if 'Signal server listening' in reader.read(): return proc
+                if proc.poll() is not None: raise RuntimeError('fixture exited')
+                await asyncio.sleep(.1)
+            proc.terminate()
+            proc.wait(timeout=15)
+            raise RuntimeError('fixture failed to listen')
+
+        proc = await start_server()
+        try:
+            with requests.Session() as http:
+                http.verify = str(cert)
+                http.post(origin + '/api/admin/login', json={'username':'tester','password':admin}, timeout=5).raise_for_status()
+                csrf = http.get(origin + '/api/admin/data-session', timeout=5).json()['csrf_token']
+                assert http.post(origin + '/api/admin/account-invites', timeout=5).status_code == 403
+                api = origin + '/api/admin/account-invites'
+                headers = {'X-CrossDesk-CSRF': csrf}
+                assert requests.get(api, verify=str(cert), timeout=5).status_code == 401
+                assert 'data-page="invites"' in http.get(origin + '/admin/invites', timeout=5).text
+                transient = http.post(api, headers=headers, json={'quantity': 3}, timeout=5).json()['invite']
+                ref = hashlib.sha256(transient.encode()).hexdigest()
+                items = http.get(api, timeout=5).json()['items']
+                assert any(row['id'] == ref and row['remaining'] == 3 for row in items)
+                assert all(transient not in str(row) for row in items)
+                assert http.post(api + '/revoke', json={'id':ref}, timeout=5).status_code == 403
+                assert http.post(api + '/revoke', headers=headers, json={'id':ref}, timeout=5).status_code == 200
+                assert not any(row['id'] == ref for row in http.get(api, timeout=5).json()['items'])
+
+                for invalid in (0, -1, 1.1, '2', True, 2**40):
+                    assert http.post(api, headers=headers, json={'quantity': invalid}, timeout=5).status_code == 400
+                single = http.post(api, headers=headers, timeout=5).json()
+                assert single['quantity'] == 1
+                issued = http.post(api, headers=headers, json={'quantity': 2}, timeout=5).json()
+                assert issued['quantity'] == 2 and issued['expires_in'] == 86400
+                invite = issued['invite']
+            url = origin.replace('https:', 'wss:')
+            raw = await websockets.connect(url, ssl=tls)
+            sockets.append(raw)
+            await refresh(raw)
+            enrollment = {}
+            host, host_key, target = await identity(url, tls, sockets, login_reply=enrollment, resume=True)
+            device_password = enrollment['user_id'].split('@')[1]
+            await refresh(host)
+            other, key, source = await identity(url, tls, sockets)
+            user = {'username':'alice','password':secrets.token_urlsafe(20)}
+            registered = await account(host, 'register', invite=invite, **user)
+            assert registered['account'] == 'alice' and registered['self'] == target
+            async def register(ws, code, name):
+                return await account(ws, 'register', invite=code, username=name, password=user['password'])
+
+            # Binding a new account to an already-owned device must roll back its slot.
+            assert 'error' in await register(host, invite, 'rejected')
+            peers = [await identity(url, tls, sockets) for _ in range(4)]
+            replies = await asyncio.gather(register(peers[0][0], invite, 'second'),
+                                          register(peers[1][0], invite, 'third'))
+            assert sum('account' in reply for reply in replies) == 1
+            assert 'error' in await register(other, invite, 'exhausted')
+            assert 'account' in await register(peers[2][0], legacy, 'legacy')
+            assert 'error' in await register(other, legacy, 'reused')
+            assert 'account' in await register(peers[3][0], single['invite'], 'one')
+            assert 'error' in await register(other, single['invite'], 'another')
+            controller, _, _ = await identity(url,tls,sockets,key,'C-'+source,resume=True)
+            join = json.dumps({'type':'join_transmission','user_id':'C-'+source,'transmission_id':target+'@'})
+            await controller.send(join)
+            assert (await receive(controller,'user_join_transmission'))['error_code'] == 'ACCOUNT_REQUIRED'
+            assert (await account(other,'login',**user))['account'] == 'alice'
+            await refresh(controller)
+            await refresh(host)
+            outsider, _, _ = peers[2]
+            await outsider.send(json.dumps({'type':'join_transmission','user_id':peers[2][2],
+                                           'transmission_id':target+'@'+device_password}))
+            assert (await receive(outsider,'user_join_transmission'))['error_code'] == 'ACCOUNT_REQUIRED'
+            await refresh(outsider)
+            devices = (await account(host,'rename',device=source,name='bench'))['devices']
+            assert {d['id'] for d in devices} == {target,source}
+            assert any(d['name']=='bench' for d in devices)
+            await controller.send(join)
+            ticket = await receive(host, 'session_ticket')
+            admitted = await receive(host, 'user_join_transmission')
+            assert admitted['status'] == 'success'
+            check_turn(admitted, target)
+            await host.send(json.dumps({'type':'offer','transmission_id':target,
+                                        'remote_user_id':'C-'+source,'user_id':target,'sdp':''}))
+            check_turn(await receive(controller, 'offer'), 'C-'+source)
+            await refresh(host, target)
+            await refresh(controller, 'C-'+source)
+            idle, _, _ = await identity(url,tls,sockets,key,'C-'+source)
+            await refresh(idle)  # Same signed identity, different socket.
+            await refresh(outsider)
+            # A persisted ticket alone cannot grant TURN after a server restart.
+            proc.kill()
+            proc.wait(timeout=10)
+            for ws in sockets: await ws.close()
+            sockets.clear()
+            proc = await start_server()
+            host, _, _ = await identity(url, tls, sockets, host_key, target, resume=True)
+            controller, _, _ = await identity(url, tls, sockets, key, 'C-'+source, resume=True)
+            await refresh(host)
+            await refresh(controller)
+            report = json.dumps(dict(ticket, type='session_report', alive=True))
+            await host.send(report)
+            await refresh(host)
+            await controller.send(report)
+            for link in (host, controller):
+                assert (await receive(link, 'session_resumed'))['transmission_id'] == target
+            await refresh(controller, 'C-'+source)
+            assert len((await account(host,'unbind',device=source))['devices']) == 1
+            assert (await receive(controller,'user_leave_transmission'))['user_id'] == target
+            for ws in (host, controller):
+                await ws.send(json.dumps(dict(ticket, type='session_report', alive=True)))
+                await refresh(ws)
+            await controller.send(join)
+            assert (await receive(controller,'user_join_transmission'))['error_code'] == 'ACCOUNT_REQUIRED'
+        finally:
+            for ws in sockets: await ws.close()
+            proc.terminate(); proc.wait(timeout=15)
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(run(str(Path(sys.argv[1]).resolve()), Path(d)))
+    print('Invite quotas, rollback, concurrent registration, legacy invites, account-only sessions, scoped TURN issuance and revocation passed')

@@ -145,11 +145,23 @@ async def run(binary, directory):
             await refresh(raw)
             enrollment = {}
             host, host_key, target = await identity(url, tls, sockets, login_reply=enrollment, resume=True)
+            def admin_device(device):
+                with requests.Session() as dashboard:
+                    dashboard.verify = str(cert)
+                    dashboard.post(origin + '/api/admin/login', json={'username':'tester','password':admin}, timeout=5).raise_for_status()
+                    data = dashboard.get(origin + '/api/admin/overview', params={'device_search':device,'device_filter':'all'}, timeout=5).json()
+                    return next(row for row in data['devices'] if row['id'] == device)
+
+            await host.send(json.dumps({'type':'client_info','version':'test','platform':'linux','device_name':'实验室主机'}))
             device_password = enrollment['user_id'].split('@')[1]
             await refresh(host)
             other, key, source = await identity(url, tls, sockets)
             user = {'username':'alice','password':secrets.token_urlsafe(20)}
+            assert admin_device(target)['device_name'] == '实验室主机'
+            assert admin_device(target)['account'] == ''
             registered = await account(host, 'register', invite=invite, **user)
+            assert registered['devices'][0]['name'] == '实验室主机'
+            assert admin_device(target)['account'] == 'alice'
             assert registered['account'] == 'alice' and registered['self'] == target
             async def register(ws, code, name):
                 return await account(ws, 'register', invite=code, username=name, password=user['password'])
@@ -180,6 +192,9 @@ async def run(binary, directory):
             devices = (await account(host,'rename',device=source,name='bench'))['devices']
             assert {d['id'] for d in devices} == {target,source}
             assert any(d['name']=='bench' for d in devices)
+            await other.send(json.dumps({'type':'client_info','version':'test','platform':'linux','device_name':'station-2'}))
+            assert (await account(other, 'list'))['account'] == 'alice'
+            assert admin_device(source)['device_name'] == 'bench'
             await controller.send(join)
             ticket = await receive(host, 'session_ticket')
             admitted = await receive(host, 'user_join_transmission')
@@ -211,6 +226,8 @@ async def run(binary, directory):
                 assert (await receive(link, 'session_resumed'))['transmission_id'] == target
             await refresh(controller, 'C-'+source)
             assert len((await account(host,'unbind',device=source))['devices']) == 1
+            assert admin_device(source)['account'] == ''
+            assert admin_device(source)['device_name'] == 'station-2'
             assert (await receive(controller,'user_leave_transmission'))['user_id'] == target
             for ws in (host, controller):
                 await ws.send(json.dumps(dict(ticket, type='session_report', alive=True)))

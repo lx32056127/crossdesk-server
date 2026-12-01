@@ -1804,8 +1804,8 @@ std::vector<OnlineDeviceInfo> DeviceDBManager::ListDevicePresence(
       "FROM remote_control_sessions "
       "WHERE normalized_host_id = device_presence.device_id "
       "ORDER BY peer_id, transmission_id, guest_id)) AS active_controlled_by, "
-      "client_version, client_platform "
-      "FROM device_presence "
+      "client_version, client_platform, COALESCE(NULLIF(a.label,''), device_name, ''), a.owner "
+      "FROM device_presence LEFT JOIN account_devices a ON a.device=device_presence.device_id "
       "WHERE " +
       DevicePresenceFilterClause(filter, kind) +
       DeviceClientFilterClause(platform, version);
@@ -1847,6 +1847,8 @@ std::vector<OnlineDeviceInfo> DeviceDBManager::ListDevicePresence(
         ReadPeerRoutes(ColumnText(stmt, 10), *session_routes_, info.controlled_by_routes);
     info.client_version = ColumnText(stmt, 11);
     info.client_platform = ColumnText(stmt, 12);
+    info.device_name = ColumnText(stmt, 13);
+    info.account = ColumnText(stmt, 14);
     result.push_back(info);
   }
   sqlite3_finalize(stmt);

@@ -49,6 +49,8 @@ struct OnlineDeviceInfo {
   nlohmann::json controlled_by_routes = nlohmann::json::array();
   std::string client_version;
   std::string client_platform;
+  std::string device_name;
+  std::string account;
 };
 
 struct DevicePresenceCounts {

@@ -753,6 +753,8 @@ AdminHttpResponse AdminController::HandleOverview(
                          {"kind", ClientKind(device)},
                          {"client_version", device.client_version},
                          {"client_platform", device.client_platform},
+                         {"device_name", device.device_name},
+                         {"account", device.account},
                          {"updated_at", device.updated_at},
                          {"last_online_at",
                           device.online ? 0 : device.updated_at},

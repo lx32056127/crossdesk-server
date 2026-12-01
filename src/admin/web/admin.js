@@ -167,6 +167,8 @@
       'Online since': '上线时间',
       'Current online': '本次在线',
       'Device ID': '设备 ID',
+      'Unbound': '未绑定',
+      'Account': '所属账号',
       'Toggle sort order': '切换排序方向',
       'ASC': '升序',
       'DESC': '降序',
@@ -646,7 +648,9 @@
         row.className = isExpanded ? 'device-row expanded' : 'device-row';
         const clientCell = document.createElement('td');
         labelCell(clientCell, 'Client');
-        appendText(clientCell, 'div', device.id, 'device-id');
+        appendText(clientCell, 'div', device.device_name || device.id, 'device-id');
+        if (device.device_name) appendText(clientCell, 'div', device.id, 'session-summary');
+        appendText(clientCell, 'div', t('Account') + ' · ' + (device.account || t('Unbound')), 'session-summary');
         const clientMeta = document.createElement('div');
         clientMeta.className = 'client-meta';
         const platform = ['web', 'cli'].includes(device.kind) ? device.kind : device.client_platform;

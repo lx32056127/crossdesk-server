@@ -56,7 +56,8 @@ class SignalNegotiation {
   bool leave_transmission(websocketpp::connection_hdl hdl, const json& j);
   bool disconnect_peer(websocketpp::connection_hdl hdl, const json& j);
   bool query_user_id_list(websocketpp::connection_hdl hdl, const json& j);
-  bool join_transmission(websocketpp::connection_hdl hdl, const json& j, const std::string& source_address = "");
+  bool join_transmission(websocketpp::connection_hdl hdl, const json& j, const std::string& source_address = "",
+                         const CredentialDispatch& dispatch = {});
   void TickJoinDeliveries(const std::function<void(websocketpp::connection_hdl)>& probe);
   void ForgetSignalingHandle(websocketpp::connection_hdl hdl);
   bool FirstFrame(websocketpp::connection_hdl guest, const json& report);
@@ -124,6 +125,11 @@ class SignalNegotiation {
   std::shared_ptr<IceServerConfigIssuer> ice_config_issuer_;
   std::shared_ptr<DeviceAuthLimiter> device_auth_limiter_;
   CredentialWorkLimiter credential_work_limiter_;
+  using Handle = websocketpp::connection_hdl;
+  // Only host sockets that advertise password admission can accept these joins.
+  std::map<Handle, std::optional<DevicePasswordRecord>, std::owner_less<Handle>> password_hosts_;
+  struct PasswordGrant { Handle guest, host; };
+  std::map<std::pair<std::string, std::string>, PasswordGrant> password_grants_;
   struct LoginChallenge {
     std::string id, public_key, nonce;
     std::chrono::steady_clock::time_point expires;

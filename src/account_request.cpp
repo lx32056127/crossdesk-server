@@ -9,7 +9,8 @@ bool SignalNegotiation::AccountRequest(websocketpp::connection_hdl hdl, const js
     result["type"] = "account_result";
     result["self"] = device;
     result["operation"] = op;
-    result["account_only"] = true;
+    result["account_only"] = false;
+    result["password_join_version"] = 1;
     send_msg_(hdl, std::move(result));
   };
   if (device.empty()) {

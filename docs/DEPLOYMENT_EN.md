@@ -45,7 +45,7 @@ openssl rand -hex 32
 
 Optional `COTURN_PUBLIC_HOST` advertises a separate TURN hostname/IP; an empty value uses `EXTERNAL_IP`. `COTURN_CREDENTIAL_TTL_SECONDS` defaults to `3600` seconds, with a range of `60`–`86400`. `COTURN_LOG_LEVEL` defaults to `warning`, and `COTURN_MEMORY_LIMIT` to `512m`. See the [environment example](../.env.example) for all options.
 
-The signaling server issues temporary TURN credentials to each participant after admitting a same-account session. Idle connections cannot obtain credentials. Ending the session or unbinding a device stops renewal. Already issued credentials can authenticate until they expire. The signaling server and Coturn hold the shared secret.
+The signaling server issues temporary TURN credentials to each participant after admitting a same-account or password-authenticated session. Idle connections cannot obtain credentials. Ending the session or unbinding a device stops renewal. Already issued credentials can authenticate until they expire. The signaling server and Coturn hold the shared secret.
 
 ### 3. Open ports and start
 

@@ -1706,7 +1706,7 @@ void SignalServer::ProcessMessage(
         valid = signal_negotiation_->query_user_id_list(hdl, j);
         break;
       case "join_transmission"_H:
-        valid = signal_negotiation_->join_transmission(hdl, j, state->source_address);
+        valid = signal_negotiation_->join_transmission(hdl, j, state->source_address, dispatch);
         break;
       case "join_first_frame"_H:
         valid = signal_negotiation_->FirstFrame(hdl, j);

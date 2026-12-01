@@ -180,10 +180,9 @@ bool DeviceDBManager::ManageAccountDevice(const std::string& source, const std::
   Exec(db_, "BEGIN IMMEDIATE");
   try {
     Statement sessions(db_, "SELECT s.transmission_id,s.host_id,s.guest_id "
-        "FROM remote_control_sessions s JOIN account_devices h ON h.device=s.normalized_host_id "
-        "JOIN account_devices g ON g.device=s.normalized_guest_id AND g.owner=h.owner "
-        "WHERE h.owner=(SELECT owner FROM account_devices WHERE device=?1) "
-        "AND (h.device=?2 OR g.device=?2)");
+        "FROM remote_control_sessions s WHERE EXISTS (SELECT 1 FROM account_devices target "
+        "JOIN account_devices actor ON actor.owner=target.owner WHERE target.device=?2 AND actor.device=?1) "
+        "AND (s.normalized_host_id=?2 OR s.normalized_guest_id=?2)");
     sessions.Bind(1, source); sessions.Bind(2, target);
     while (sessions.Row()) revoked.push_back({sessions.Text(0),sessions.Text(1),sessions.Text(2)});
     Statement remove(db_, "DELETE FROM account_devices WHERE device=?2 AND "

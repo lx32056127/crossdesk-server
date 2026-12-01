@@ -17,6 +17,7 @@ import time
 
 import requests
 import websockets
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -185,10 +186,34 @@ async def run(binary, directory):
             await refresh(controller)
             await refresh(host)
             outsider, _, _ = peers[2]
-            await outsider.send(json.dumps({'type':'join_transmission','user_id':peers[2][2],
-                                           'transmission_id':target+'@'+device_password}))
-            assert (await receive(outsider,'user_join_transmission'))['error_code'] == 'ACCOUNT_REQUIRED'
+            guest_id = peers[2][2]
+            async def password_join(value):
+                await outsider.send(json.dumps({'type':'join_transmission','user_id':guest_id,
+                                                'transmission_id':target+'@'+value}))
+            await password_join(device_password)
+            assert (await receive(outsider,'user_join_transmission'))['error_code'] == 'AUTHENTICATION_FAILED'
             await refresh(outsider)
+            fixed = 'bench-fixed-password'
+            salt = secrets.token_bytes(16)
+            digest = Argon2id(salt=salt, length=32, iterations=2, lanes=1, memory_cost=19456).derive(fixed.encode())
+            policy = {'version':1, 'fixed':{'salt':salt.hex(),'hash':'argon2id$v=19$m=19456,t=2,p=1$'+digest.hex()}}
+            await host.send(json.dumps({'type':'client_info','platform':'linux','version':'test','password_access':policy}))
+            await account(host, 'list')
+            await password_join('')
+            assert (await receive(outsider,'user_join_transmission'))['error_code'] == 'PASSWORD_REQUIRED'
+            await password_join('wrong-password')
+            assert (await receive(outsider,'user_join_transmission'))['error_code'] == 'AUTHENTICATION_FAILED'
+            await refresh(outsider)
+            for password in (fixed, device_password):
+                await password_join(password)
+                check_turn(await receive(host, 'user_join_transmission'), target)
+                await host.send(json.dumps({'type':'offer','transmission_id':target,
+                                            'remote_user_id':guest_id,'user_id':target,'sdp':''}))
+                check_turn(await receive(outsider, 'offer'), guest_id)
+                await refresh(outsider, guest_id)
+                await outsider.send(json.dumps({'type':'user_leave_transmission','transmission_id':target,'user_id':guest_id}))
+                await receive(host, 'user_leave_transmission')
+                await refresh(outsider)
             devices = (await account(host,'rename',device=source,name='bench'))['devices']
             assert {d['id'] for d in devices} == {target,source}
             assert any(d['name']=='bench' for d in devices)
@@ -242,4 +267,4 @@ async def run(binary, directory):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as d:
         asyncio.run(run(str(Path(sys.argv[1]).resolve()), Path(d)))
-    print('Invite quotas, rollback, concurrent registration, legacy invites, account-only sessions, scoped TURN issuance and revocation passed')
+    print('Invite quotas, rollback, concurrent registration, legacy invites, same-account and password sessions, scoped TURN issuance and revocation passed')

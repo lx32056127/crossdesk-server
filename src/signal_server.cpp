@@ -1,6 +1,7 @@
 #include "signal_server.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -362,11 +363,17 @@ void SignalServer::WakeAccept() {
   });
 }
 
+size_t SignalServer::SourceTrackingLimit() const {
+  // Recent sources outlive their connections. Keep the existing capacity on
+  // small servers and allow one record per effective connection on larger ones.
+  return std::max<size_t>(4096, max_connections_);
+}
+
 bool SignalServer::AdmitSource(const std::string& address) {
   const auto now = Clock::now();
   auto it = handshake_sources_.find(address);
   if (it == handshake_sources_.end()) {
-    if (handshake_sources_.size() >= 4096) {
+    if (handshake_sources_.size() >= SourceTrackingLimit()) {
       ++source_tracking_rejections_;
       return false;
     }
@@ -398,6 +405,7 @@ void SignalServer::CompleteHandshake(
     const std::shared_ptr<ConnectionState>& state, bool success) {
   if (!state->handshake_pending) return;
   state->handshake_pending = false;
+  pending_handshakes_.erase(state->handle);
   auto it = handshake_sources_.find(state->source_address);
   if (it != handshake_sources_.end()) {
     auto& source = it->second;
@@ -517,23 +525,26 @@ void SignalServer::LogConnectionDiagnostics() {
   };
   LOG_INFO(
       "Signal latency: loop=[{}] handshake=[{}] heartbeat_frames_total={} "
-      "source_rejections_total={} source_tracking_rejections_total={}",
+      "source_rejections_total={} source_tracking_rejections_total={} "
+      "tracked_sources={} source_tracking_limit={}",
       summary(loop_delays_ms_), summary(handshake_times_ms_),
-      received_heartbeats_, source_rejections_, source_tracking_rejections_);
+      received_heartbeats_, source_rejections_, source_tracking_rejections_,
+      handshake_sources_.size(), SourceTrackingLimit());
   loop_delays_ms_.clear();
   handshake_times_ms_.clear();
   for (const auto& [reason, count] : handshake_failure_reasons_)
     LOG_INFO("Handshake failures: reason={} interval_count={}", reason, count);
   handshake_failure_reasons_.clear();
-  std::vector<std::pair<std::string, SourceActivity>> sources;
-  for (const auto& item : handshake_sources_)
-    if (item.second.failed || item.second.rejected) sources.push_back(item);
-  std::sort(sources.begin(), sources.end(), [](const auto& a, const auto& b) {
-    return a.second.failed + a.second.rejected >
-           b.second.failed + b.second.rejected;
-  });
-  for (size_t i = 0; i < std::min<size_t>(5, sources.size()); ++i) {
-    const auto& [address, source] = sources[i];
+  std::array<std::pair<std::string, SourceActivity>, 5> top_sources;
+  const auto end = std::partial_sort_copy(
+      handshake_sources_.begin(), handshake_sources_.end(),
+      top_sources.begin(), top_sources.end(), [](const auto& a, const auto& b) {
+        return a.second.failed + a.second.rejected >
+               b.second.failed + b.second.rejected;
+      });
+  for (auto it = top_sources.begin(); it != end; ++it) {
+    const auto& [address, source] = *it;
+    if (!source.failed && !source.rejected) break;
     LOG_INFO(
         "Handshake source: address={} accepted={} succeeded={} failed={} "
         "rejected={} active={} window_age_ms={}",
@@ -572,6 +583,22 @@ void SignalServer::LogConnectionDiagnostics() {
       diagnostics_.reconnect_success, diagnostics_.reconnect_failed);
 }
 
+bool SignalServer::HandshakeLimitReached() {
+  if (pending_handshakes_.size() < max_handshakes_) return false;
+
+  // websocketpp marks failed connections closed before async TLS shutdown
+  // invokes FinishConnection. They no longer need a handshake slot.
+  for (auto it = pending_handshakes_.begin(); it != pending_handshakes_.end();) {
+    websocketpp::lib::error_code ec;
+    auto con = server_.get_con_from_hdl(*it, ec);
+    if (ec || !con || con->get_state() != websocketpp::session::state::connecting)
+      it = pending_handshakes_.erase(it);
+    else
+      ++it;
+  }
+  return pending_handshakes_.size() >= max_handshakes_;
+}
+
 void SignalServer::AcceptNext() {
   if (stopping_ || accept_pending_) return;
   const auto now = Clock::now();
@@ -581,17 +608,9 @@ void SignalServer::AcceptNext() {
     fd_connections_at_sample_ = connections_.size();
   }
   const auto estimated_fds = EstimateFileDescriptors();
-  size_t handshakes = 0;
-  for (const auto& entry : connections_) {
-    websocketpp::lib::error_code ec;
-    auto con = server_.get_con_from_hdl(entry.first, ec);
-    if (entry.second->handshake_pending && !ec && con &&
-        con->get_state() == websocketpp::session::state::connecting)
-      ++handshakes;
-  }
   const bool connection_limit =
       connections_.size() + pending_cleanup_ >= max_connections_;
-  const bool unopened_limit = handshakes >= max_handshakes_;
+  const bool unopened_limit = HandshakeLimitReached();
   const bool fd_sample_failed = fd_usage_.soft_limit >= 0 && estimated_fds < 0;
   const bool fd_limit = fd_usage_.soft_limit >= 0 && estimated_fds >= 0 &&
       estimated_fds + static_cast<int64_t>(fd_reserve_) >= fd_usage_.soft_limit;
@@ -683,6 +702,7 @@ void SignalServer::AcceptNext() {
       con->set_termination_handler([this](server::connection_ptr finished) {
         FinishConnection(finished);
       });
+      pending_handshakes_.insert(state->handle);
       con->start();
     } catch (const std::system_error& e) {
       CompleteHandshake(state, false);
@@ -1219,9 +1239,11 @@ void SignalServer::Run() {
   }
   LOG_INFO("Connection capacity: configured_max_connections={} "
            "effective_max_connections={} fd_open={} fd_soft_limit={} "
-           "fd_reserve={} unopened_limit={} accept_retry_ms=500 listen_backlog={}",
+           "fd_reserve={} unopened_limit={} accept_retry_ms=500 listen_backlog={} "
+           "source_tracking_limit={}",
            configured_max_connections, max_connections_, fd_usage_.open,
-           fd_usage_.soft_limit, fd_reserve_, max_handshakes_, kListenBacklog);
+           fd_usage_.soft_limit, fd_reserve_, max_handshakes_, kListenBacklog,
+           SourceTrackingLimit());
   LOG_INFO("Retention policy: log_days={} offline_days={} interval_seconds={} "
            "device_credentials=expire_with_device", retention_policy_.log_days,
            retention_policy_.offline_days, retention_policy_.interval_seconds);

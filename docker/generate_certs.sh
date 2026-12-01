@@ -11,6 +11,11 @@ fi
 
 SERVER_IP="$1"
 OUTPUT_DIR="${2:-$(pwd)}"
+SERVER_DNS="${CROSSDESK_SERVER_DNS:-}"
+if [[ -n "$SERVER_DNS" && ! "$SERVER_DNS" =~ ^[[:alnum:]]([[:alnum:].-]*[[:alnum:]])?$ ]]; then
+    echo "Invalid CROSSDESK_SERVER_DNS" >&2
+    exit 1
+fi
 
 # 确保输出目录存在
 mkdir -p "$OUTPUT_DIR"
@@ -65,7 +70,7 @@ CN = $SERVER_IP
 basicConstraints = critical,CA:FALSE
 keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = IP:$SERVER_IP
+subjectAltName = IP:$SERVER_IP${SERVER_DNS:+,DNS:$SERVER_DNS}
 EOL
 
 # 5. 用根证书签发服务器证书（包含 SAN）

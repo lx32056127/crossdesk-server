@@ -38,7 +38,7 @@ uint16_t ParsePort(const std::string& port) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  std::string port = "9090";
+  std::string port = "29099";
   std::string log_dir = "/var/log/crossdesk";
   std::string certs_dir = "/var/lib/crossdesk/certs";
   std::string db_path = "/var/lib/crossdesk/db/crossdesk-server.db";

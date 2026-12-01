@@ -10,13 +10,14 @@
 
 Use a Linux server with **Docker Engine and the Compose plugin** installed, and confirm that `docker compose version` works. Compose uses host networking; `INTERNAL_IP` must be an address the host can bind.
 
-Download **`compose.yaml`** and **`env.example`** from the same [GitHub Release](https://github.com/kunkundi/crossdesk-server/releases) into a dedicated deployment directory. Run there:
+From the root of this fork, build the signaling server on Linux x64 with Xmake and a C++17 compiler. Deployment uses Docker Engine and Compose with host networking.
 
 ```bash
-cp env.example .env
+xmake f -m release -y
+xmake build crossdesk_server
+install -Dm755 build/linux/x86_64/release/crossdesk_server dist/crossdesk_server
+cp .env.example .env
 ```
-
-The release's `env.example` pins the corresponding image tag. The source repository instead provides [`.env.example`](../.env.example), which uses `latest`; choose a fixed release tag when using that file. Run all subsequent Compose commands from the configuration directory.
 
 ### 2. Edit `.env`
 
@@ -24,11 +25,11 @@ Complete these values in a text editor and replace every example address. Public
 
 | Variable | Purpose / default |
 | --- | --- |
-| `CROSSDESK_IMAGE` | Fixed release tag matching the deployment files |
+| `CROSSDESK_IMAGE` | Local image tag, default `crossdesk-server:local` |
 | `EXTERNAL_IP` | Public IP used for the default TURN endpoint and generated certificate |
 | `INTERNAL_IP` | Local interface IP used by Coturn for listening and relaying |
-| `CROSSDESK_SERVER_PORT` | Shared WSS / HTTPS port; Compose defaults to `9099` |
-| `COTURN_PORT` | STUN / TURN port; defaults to `3478` |
+| `CROSSDESK_SERVER_PORT` | Shared WSS / HTTPS port; Compose defaults to `29099` |
+| `COTURN_PORT` | STUN / TURN port; defaults to `23478` |
 | `MIN_PORT` / `MAX_PORT` | TURN media port range; defaults to `50000`–`60000` |
 | `COTURN_AUTH_SECRET` | Signing secret shared by signaling and Coturn; never enter it in clients |
 | `COTURN_STATELESS_NONCE_SECRET` | Separately generated, persistent nonce secret |
@@ -44,7 +45,7 @@ openssl rand -hex 32
 
 Optional `COTURN_PUBLIC_HOST` advertises a separate TURN hostname/IP; an empty value uses `EXTERNAL_IP`. `COTURN_CREDENTIAL_TTL_SECONDS` defaults to `3600` seconds, with a range of `60`–`86400`. `COTURN_LOG_LEVEL` defaults to `warning`, and `COTURN_MEMORY_LIMIT` to `512m`. See the [environment example](../.env.example) for all options.
 
-The signaling server issues temporary TURN usernames/passwords during client login and session negotiation. Keep server shared secrets out of clients and Web pages. Check client compatibility when upgrading the server.
+The signaling server issues temporary TURN credentials to each participant after admitting a same-account session. Idle connections cannot obtain credentials. Ending the session or unbinding a device stops renewal. Already issued credentials can authenticate until they expire. The signaling server and Coturn hold the shared secret.
 
 ### 3. Open ports and start
 
@@ -52,22 +53,23 @@ Allow these ports through the host firewall and cloud security group:
 
 | Port | Protocol | Purpose |
 | --- | --- | --- |
-| `CROSSDESK_SERVER_PORT`, default `9099` | TCP | WSS, status API, and admin dashboard |
-| `COTURN_PORT`, default `3478` | TCP / UDP | STUN / TURN |
+| `CROSSDESK_SERVER_PORT`, default `29099` | TCP | WSS, status API, and admin dashboard |
+| `COTURN_PORT`, default `23478` | TCP / UDP | STUN / TURN |
 | `MIN_PORT`–`MAX_PORT`, default `50000`–`60000` | UDP | TURN media relay |
 
 After saving `.env`, run:
 
 ```bash
 sudo docker compose config -q
-sudo docker compose pull
+sudo docker compose build crossdesk-server
+sudo docker compose pull coturn
 sudo docker compose up -d --no-build
 sudo docker compose ps
 ```
 
 `crossdesk_server` creates its certificate and database on first startup; `crossdesk_coturn` waits for the certificate files. The Compose health check only verifies that the key/certificate files exist. Also verify the status API below and an actual client connection.
 
-All connection examples below use the Compose default, **9099**. If you change it, update subsequent URLs and client settings as well. Running the binary directly without a port argument defaults to **9090**.
+All connection examples below use the Compose default, **29099**. If you change it, update subsequent URLs and client settings as well. Running the binary directly without a port argument defaults to **29099**.
 
 <a id="ice"></a>
 
@@ -76,7 +78,7 @@ All connection examples below use the Compose default, **9099**. If you change i
 By default, signaling advertises STUN and UDP / TCP TURN endpoints using `COTURN_PUBLIC_HOST` (or `EXTERNAL_IP`) and `COTURN_PORT`. To supply a complete custom list, set `CROSSDESK_ICE_SERVERS` in `.env`. This **replaces**, rather than appends to, the default list. For example:
 
 ```dotenv
-CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:3478"]},{"urls":["turn:203.0.113.10:3478?transport=udp","turn:203.0.113.10:3478?transport=tcp"]}]'
+CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:23478"]},{"urls":["turn:203.0.113.10:23478?transport=udp","turn:203.0.113.10:23478?transport=tcp"]}]'
 ```
 
 Replace the documentation IP with your own endpoint. A TURN entry uses `COTURN_AUTH_SECRET` unless it supplies its own `shared_secret`, which must match that TURN service. Keep those secrets on the server. An unset or blank variable selects the default list; `[]` explicitly advertises no STUN / TURN servers and permits host candidates only.
@@ -99,7 +101,7 @@ Default files are stored under `${CROSSDESK_DATA_DIR}/certs/`:
 | `api.crossdesk.cn_bundle.crt` | Server certificate chain |
 | `api.crossdesk.cn.key` | Server private key, retained on the server |
 
-These are **filenames expected by the program**; your server does not need the `api.crossdesk.cn` domain. The [certificate generator](../docker/generate_certs.sh) includes only `EXTERNAL_IP` as an IP subject alternative name. Use that IP in clients. For a custom domain, supply a valid certificate chain covering that domain and its private key at the `bundle.crt` and `.key` paths listed above.
+These are **filenames expected by the program**; your server does not need the `api.crossdesk.cn` domain. The [certificate generator](../docker/generate_certs.sh) includes `EXTERNAL_IP` and `CROSSDESK_SERVER_DNS` as subject alternative names. For a custom domain, supply a valid certificate chain covering that domain and its private key at the `bundle.crt` and `.key` paths listed above.
 
 The [startup script](../docker/start.sh) reuses existing certificates across image upgrades and IP changes in `.env`. A certificate issued by a system-trusted CA usually needs no separate root import.
 
@@ -138,7 +140,7 @@ The old generator issued server certificates valid for 3650 days. iOS rejects th
 ### Configure the controller and host
 
 1. In the desktop client, open **Settings → General → Self-Hosted Config**.
-2. Enter the server IP/hostname and signaling port `9099`, then confirm. The address field takes no URL scheme, path, or port. Current clients receive TURN endpoints from the server; there is no separate TURN-port field.
+2. Enter the server IP/hostname and signaling port `29099`, then confirm. The address field takes no URL scheme, path, or port. Current clients receive TURN endpoints from the server; there is no separate TURN-port field.
 3. Enable **Self-Hosted Config** and click **Save** in the parent settings window. Configure both clients to use the same server.
 4. After trusting the certificate, reconnect the clients and wait for a server connection. Use the host's currently displayed ID and password.
 
@@ -155,13 +157,13 @@ The desktop client uses the **system trust store** and has no certificate-file p
 
 ```bash
 curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
-  https://203.0.113.10:9099/stats
+  https://203.0.113.10:29099/stats
 ```
 
 For a domain with a trusted CA certificate:
 
 ```bash
-curl --fail https://your-domain.example.com:9099/stats
+curl --fail https://your-domain.example.com:29099/stats
 ```
 
 | Field | Meaning |
@@ -182,13 +184,13 @@ Durations are in seconds. Detailed admin APIs use `/api/admin/*` and require adm
 
 ## Build from source
 
-CI builds on **Ubuntu 22.04, amd64 / arm64**. Install Git, a C++17 toolchain, and [Xmake](https://xmake.io/guide/quick-start.html). Xmake downloads the C++ dependencies. These Linux dependency commands match the CI baseline:
+CI builds on **Ubuntu 22.04, amd64**. Install Git, a C++17 toolchain, and [Xmake](https://xmake.io/guide/quick-start.html). Xmake downloads the C++ dependencies. These Linux dependency commands match the CI baseline:
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates git curl unzip build-essential
 
-git clone https://github.com/kunkundi/crossdesk-server.git
+git clone -b cli https://github.com/lx32056127/crossdesk-server.git
 cd crossdesk-server
 xmake f -c -m release -y
 xmake b -vy crossdesk_server
@@ -213,7 +215,6 @@ The test creates isolated certificates and databases in a temporary directory. I
 The Dockerfile **packages an already compiled Linux binary**. Complete a Release build on Ubuntu 22.04 with the same architecture as the target image, then run from the repository root:
 
 ```bash
-# amd64; replace x86_64 with arm64 for an arm64 build
 install -Dm755 build/linux/x86_64/release/crossdesk_server dist/crossdesk_server
 sudo docker build -f docker/dockerfile -t crossdesk-server:local .
 ```
@@ -230,4 +231,4 @@ Direct binary execution requires the certificate, database, and log paths define
 
 ### CI test image
 
-Successful default-branch builds publish the multi-architecture `crossdesk/crossdesk-server:test` tag, which changes with subsequent builds. Test deployments can set `CROSSDESK_IMAGE=crossdesk/crossdesk-server:test` in `.env` and use the pull/start commands above. Use fixed release tags for production. See the [CI workflow](../.github/workflows/build.yml) for artifacts and image publishing.
+The server workflow builds the amd64 binary and validates the Docker image. Configure the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` to publish `<username>/crossdesk-server:test` on the default branch and versioned images on tag builds. [Workflow](../.github/workflows/build.yml)

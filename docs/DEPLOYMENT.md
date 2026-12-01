@@ -10,13 +10,14 @@
 
 在已安装 **Docker Engine 和 Compose 插件**的 Linux 服务器上操作，先确认 `docker compose version` 可用。Compose 使用主机网络；`INTERNAL_IP` 必须是宿主机实际可绑定的地址。
 
-从同一个 [GitHub Release](https://github.com/kunkundi/crossdesk-server/releases) 下载 **`compose.yaml`** 和 **`env.example`**，放在单独的部署目录中。在该目录执行：
+在本分支的仓库根目录，用 Xmake 和 C++17 编译器编译 Linux x64 服务端。部署需要 Docker Engine 和 Compose，容器使用主机网络。
 
 ```bash
-cp env.example .env
+xmake f -m release -y
+xmake build crossdesk_server
+install -Dm755 build/linux/x86_64/release/crossdesk_server dist/crossdesk_server
+cp .env.example .env
 ```
-
-Release 附件中的 `env.example` 已固定对应镜像 tag。源码仓库中的文件名是 [`.env.example`](../.env.example)，其镜像值为 `latest`；使用它时请自行选择固定发布 tag。后续 Compose 命令都在配置目录执行。
 
 ### 2. 编辑 `.env`
 
@@ -24,11 +25,11 @@ Release 附件中的 `env.example` 已固定对应镜像 tag。源码仓库中�
 
 | 配置 | 用途 / 默认值 |
 | --- | --- |
-| `CROSSDESK_IMAGE` | 使用与部署文件配套的固定发布 tag |
+| `CROSSDESK_IMAGE` | 本地镜像名，默认 `crossdesk-server:local` |
 | `EXTERNAL_IP` | 公网 IP，用于默认 TURN 地址与自动证书生成 |
 | `INTERNAL_IP` | Coturn 监听和中继使用的本机网卡 IP |
-| `CROSSDESK_SERVER_PORT` | WSS / HTTPS 共用端口，Compose 默认 `9099` |
-| `COTURN_PORT` | STUN / TURN 端口，默认 `3478` |
+| `CROSSDESK_SERVER_PORT` | WSS / HTTPS 共用端口，Compose 默认 `29099` |
+| `COTURN_PORT` | STUN / TURN 端口，默认 `23478` |
 | `MIN_PORT` / `MAX_PORT` | TURN 媒体端口范围，默认 `50000`–`60000` |
 | `COTURN_AUTH_SECRET` | 信令服务与 Coturn 共享的签名密钥，不填入客户端 |
 | `COTURN_STATELESS_NONCE_SECRET` | 独立的 nonce 密钥，生成后持久保存 |
@@ -44,7 +45,7 @@ openssl rand -hex 32
 
 可选项 `COTURN_PUBLIC_HOST` 用于向客户端公布独立的 TURN 域名 / IP，留空时使用 `EXTERNAL_IP`。`COTURN_CREDENTIAL_TTL_SECONDS` 默认 `3600` 秒，范围为 `60`–`86400`；`COTURN_LOG_LEVEL` 默认 `warning`，`COTURN_MEMORY_LIMIT` 默认 `512m`。完整参数见 [环境变量示例](../.env.example)。
 
-客户端登录和会话协商时由信令服务签发临时 TURN 用户名、密码；不要在客户端或 Web 页面中配置服务器共享密钥。更新服务端时同时核对客户端的版本兼容性。
+两端绑定同一账号并获准建立会话后，信令服务分别签发临时 TURN 用户名和密码。登录和空闲连接无法领取凭据。解绑或结束会话后即停止续签，已发出的凭据可用于中继认证直到其到期。共享密钥仅配置在信令服务和 Coturn。更新服务端时同时核对客户端的版本兼容性。
 
 ### 3. 放通端口并启动
 
@@ -52,22 +53,23 @@ openssl rand -hex 32
 
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
-| `CROSSDESK_SERVER_PORT`，默认 `9099` | TCP | WSS、状态接口与管理后台 |
-| `COTURN_PORT`，默认 `3478` | TCP / UDP | STUN / TURN |
+| `CROSSDESK_SERVER_PORT`，默认 `29099` | TCP | WSS、状态接口与管理后台 |
+| `COTURN_PORT`，默认 `23478` | TCP / UDP | STUN / TURN |
 | `MIN_PORT`–`MAX_PORT`，默认 `50000`–`60000` | UDP | TURN 中继媒体 |
 
 保存 `.env` 后执行：
 
 ```bash
 sudo docker compose config -q
-sudo docker compose pull
+sudo docker compose build crossdesk-server
+sudo docker compose pull coturn
 sudo docker compose up -d --no-build
 sudo docker compose ps
 ```
 
 `crossdesk_server` 会首次生成证书并创建数据库；`crossdesk_coturn` 等待证书文件就绪后启动。Compose 的健康检查只确认密钥和证书文件存在，还需通过下文的状态接口及实际客户端连接验证服务。
 
-本文连接示例均使用 Compose 默认端口 **9099**；如果修改了端口，后续 URL 和客户端配置也要一起修改。直接运行二进制且不传端口参数时，程序默认使用 **9090**。
+本文连接示例均使用 Compose 默认端口 **29099**；如果修改了端口，后续 URL 和客户端配置也要一起修改。直接运行二进制且不传端口参数时，程序默认使用 **29099**。
 
 <a id="ice"></a>
 
@@ -76,7 +78,7 @@ sudo docker compose ps
 默认根据 `COTURN_PUBLIC_HOST`（为空时用 `EXTERNAL_IP`）和 `COTURN_PORT` 下发 STUN、UDP / TCP TURN 节点。需要自定义完整列表时，在 `.env` 设置 `CROSSDESK_ICE_SERVERS`；它会**替代默认列表**，不是追加。示例：
 
 ```dotenv
-CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:3478"]},{"urls":["turn:203.0.113.10:3478?transport=udp","turn:203.0.113.10:3478?transport=tcp"]}]'
+CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:23478"]},{"urls":["turn:203.0.113.10:23478?transport=udp","turn:203.0.113.10:23478?transport=tcp"]}]'
 ```
 
 将示例 IP 换成实际地址。TURN 条目未提供 `shared_secret` 时使用 `COTURN_AUTH_SECRET`；单独指定的密钥必须与对应 TURN 服务一致，只保存在服务端。变量未设置或留空时使用默认列表；显式 `[]` 表示不下发 STUN / TURN，仅允许本地候选。
@@ -99,7 +101,7 @@ CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:3478"]},{"urls":["turn:203.0
 | `api.crossdesk.cn_bundle.crt` | 服务端证书链 |
 | `api.crossdesk.cn.key` | 服务端私钥，保留在服务器 |
 
-这些是程序约定的**文件名**，不要求服务器使用 `api.crossdesk.cn` 域名。[自动生成脚本](../docker/generate_certs.sh) 只将 `EXTERNAL_IP` 写入证书的 IP 地址范围；客户端应使用该 IP。使用自定义域名时，需提供包含该域名的有效证书链和私钥，分别放到 `bundle.crt` 和 `.key` 对应的上述路径。
+这些是程序约定的**文件名**，不要求服务器使用 `api.crossdesk.cn` 域名。[自动生成脚本](../docker/generate_certs.sh) 将 `EXTERNAL_IP` 和 `CROSSDESK_SERVER_DNS` 写入证书 SAN。使用自定义域名时，需提供包含该域名的有效证书链和私钥，分别放到 `bundle.crt` 和 `.key` 对应的上述路径。
 
 [启动脚本](../docker/start.sh) 会复用已有证书。升级镜像或修改 `.env` 中的 IP 后，原证书仍会生效。使用受系统信任的 CA 证书时通常无需额外导入根证书。
 
@@ -138,7 +140,7 @@ sudo security add-trusted-cert -d -r trustRoot \
 ### 配置控制端与被控端
 
 1. 在桌面端打开 **设置 → 常规 → 自建服务配置**。
-2. 填写服务器 IP / 域名及信令端口 `9099`，确认后返回。地址不带协议、路径或端口；当前版本由服务端下发 TURN 地址，无需单独填写 TURN 端口。
+2. 填写服务器 IP / 域名及信令端口 `29099`，确认后返回。地址不带协议、路径或端口；当前版本由服务端下发 TURN 地址，无需单独填写 TURN 端口。
 3. 勾选 **自建服务配置**，点击设置窗口的 **保存**。控制端与被控端使用同一套服务。
 4. 信任证书后重新连接客户端，等待连接服务器成功，使用被控端当前显示的 ID 和密码连接。
 
@@ -155,13 +157,13 @@ sudo security add-trusted-cert -d -r trustRoot \
 
 ```bash
 curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
-  https://203.0.113.10:9099/stats
+  https://203.0.113.10:29099/stats
 ```
 
 使用受信任 CA 的域名证书时：
 
 ```bash
-curl --fail https://your-domain.example.com:9099/stats
+curl --fail https://your-domain.example.com:29099/stats
 ```
 
 | 字段 | 含义 |
@@ -182,13 +184,13 @@ curl --fail https://your-domain.example.com:9099/stats
 
 ## 从源码构建
 
-CI 在 **Ubuntu 22.04、amd64 / arm64** 上构建。安装 Git、C++17 编译工具链和 [Xmake](https://xmake.io/guide/quick-start.html)；第三方 C++ 依赖由 Xmake 下载。下面的 Linux 依赖命令与 CI 基线一致：
+CI 在 **Ubuntu 22.04、amd64** 上构建。安装 Git、C++17 编译工具链和 [Xmake](https://xmake.io/guide/quick-start.html)；第三方 C++ 依赖由 Xmake 下载。下面的 Linux 依赖命令与 CI 基线一致：
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y ca-certificates git curl unzip build-essential
 
-git clone https://github.com/kunkundi/crossdesk-server.git
+git clone -b cli https://github.com/lx32056127/crossdesk-server.git
 cd crossdesk-server
 xmake f -c -m release -y
 xmake b -vy crossdesk_server
@@ -213,7 +215,6 @@ python3 tests/credential_server_integration.py \
 Dockerfile **只打包已编译的 Linux 二进制**。先在与目标镜像架构相同的 Ubuntu 22.04 环境完成 Release 编译，再在仓库根目录执行：
 
 ```bash
-# amd64；arm64 将 x86_64 替换为 arm64
 install -Dm755 build/linux/x86_64/release/crossdesk_server dist/crossdesk_server
 sudo docker build -f docker/dockerfile -t crossdesk-server:local .
 ```
@@ -230,4 +231,4 @@ sudo docker compose up -d --no-build
 
 ### CI 测试镜像
 
-默认分支成功构建后发布多架构 `crossdesk/crossdesk-server:test`，该 tag 随后续构建变化。测试环境可在 `.env` 中设置 `CROSSDESK_IMAGE=crossdesk/crossdesk-server:test`，再执行部署章节的拉取与启动命令。正式部署使用固定发布 tag。发布产物与镜像流程见 [CI 工作流](../.github/workflows/build.yml)。
+服务端流水线编译 amd64 二进制并验证容器镜像。仓库配置 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN` 后，默认分支发布 `<用户名>/crossdesk-server:test`，发布标签生成对应版本的镜像。[构建工作流](../.github/workflows/build.yml)

@@ -2,7 +2,7 @@
 set -e
 
 # environment variables for crossdesk-server
-CROSSDESK_SERVER_PORT=${CROSSDESK_SERVER_PORT:-9090}
+CROSSDESK_SERVER_PORT=${CROSSDESK_SERVER_PORT:-29099}
 # Optional admin dashboard environment variables:
 #   ADMIN_USERNAME and ADMIN_PASSWORD
 # If both are set, crossdesk-server enables /admin on the HTTPS port. The

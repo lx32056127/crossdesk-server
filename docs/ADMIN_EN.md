@@ -8,7 +8,7 @@
 
 ## Admin dashboard
 
-Set both `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `sudo docker compose up -d --no-build` again. Setting only one does not enable the dashboard. Open **`https://server-address:9099/admin`**, trust the certificate, and log in with that account.
+Set both `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `sudo docker compose up -d --no-build` again. Setting only one does not enable the dashboard. Open **`https://server-address:29099/admin`**, trust the certificate, and log in with that account.
 
 | Area / control | Action |
 | --- | --- |
@@ -18,7 +18,7 @@ Set both `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `sudo docker 
 | Active Sessions → Disconnect | Confirm to disconnect the selected session; devices stay online |
 | Refresh lists / Logout | Refresh manually / sign out |
 
-The top navigation includes **Overview** (`/admin/overview`) for metrics, clients and active sessions; **Data management** (`/admin/data`) for querying, exporting and cleaning device records; **Risk controls** (`/admin/risk`) for password restrictions; and **About** (`/admin/about`) for the server version, project description, license and project links. Each page supports direct links, reloads and browser back/forward navigation. If authentication is required, signing in opens the originally requested page. `/admin` continues to show the overview by default.
+The top navigation includes **Overview** (`/admin/overview`) for metrics, clients and active sessions; **Data management** (`/admin/data`) for querying, exporting and cleaning device records; **Risk controls** (`/admin/risk`) for password restrictions; **Invitation codes** (`/admin/invites`) for creating, listing and revoking active codes, and **About** (`/admin/about`) for the server version, project description, license and project links. Each page supports direct links, reloads and browser back/forward navigation. If authentication is required, signing in opens the originally requested page. `/admin` continues to show the overview by default.
 
 ### Device risk controls
 

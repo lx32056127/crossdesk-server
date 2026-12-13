@@ -156,7 +156,8 @@ async def run(binary, directory):
             await host.send(json.dumps({'type':'client_info','version':'test','platform':'linux','device_name':'实验室主机'}))
             device_password = enrollment['user_id'].split('@')[1]
             await refresh(host)
-            other, key, source = await identity(url, tls, sockets)
+            unbound_login = {}
+            other, key, source = await identity(url, tls, sockets, login_reply=unbound_login)
             user = {'username':'alice','password':secrets.token_urlsafe(20)}
             assert admin_device(target)['device_name'] == '实验室主机'
             assert admin_device(target)['account'] == ''
@@ -182,6 +183,33 @@ async def run(binary, directory):
             join = json.dumps({'type':'join_transmission','user_id':'C-'+source,'transmission_id':target+'@'})
             await controller.send(join)
             assert (await receive(controller,'user_join_transmission'))['error_code'] == 'ACCOUNT_REQUIRED'
+            unbound_password = unbound_login['user_id'].split('@')[1]
+            await other.send(json.dumps({'type':'client_info','platform':'linux','version':'test',
+                                         'password_access':{'version':1}}))
+            assert (await account(other, 'list'))['account'] == ''
+            await host.send(json.dumps({'type':'join_transmission','user_id':target,
+                                        'transmission_id':source+'@'+unbound_password,
+                                        'request_id':'unbound-host'}))
+            inbound = await receive(other, 'user_join_transmission')
+            assert inbound['status'] == 'success'
+            check_turn(inbound, source)
+            await other.send(json.dumps({'type':'join_receipt','transmission_id':source,
+                                         'user_id':target,'delivery_id':inbound['delivery_id']}))
+            assert (await receive(host, 'join_delivery'))['status'] == 'received'
+            for sender, recipient, own_id, peer_id, kind in (
+                (other, host, source, target, 'offer'),
+                (host, other, target, source, 'answer'),
+            ):
+                await sender.send(json.dumps({'type':kind,'transmission_id':source,
+                                              'remote_user_id':peer_id,'user_id':own_id,'sdp':''}))
+                signal = await receive(recipient, kind)
+                assert signal['remote_user_id'] == own_id
+            await refresh(other, source)
+            await refresh(host, target)
+            await other.send(json.dumps({'type':'disconnect_peer','transmission_id':source,
+                                         'remote_user_id':target,'user_id':source}))
+            await receive(host, 'user_leave_transmission')
+            await refresh(other)
             assert (await account(other,'login',**user))['account'] == 'alice'
             await refresh(controller)
             await refresh(host)

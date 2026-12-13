@@ -1647,11 +1647,19 @@ void SignalServer::ProcessMessage(
       state->valid_signal_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
           Clock::now().time_since_epoch()).count();
     };
-    // The device-key handshake bootstraps enrollment. Join and TURN return
-    // their own protocol-specific rejection to clients awaiting those replies.
     const auto verified_device = transmission_manager_->GetVerifiedDeviceId(hdl);
+    // A verified host can receive password-authorized sessions before account
+    // enrollment. The handlers still check session membership and peer grants.
     const bool device_metadata = type == "client_info" && !verified_device.empty();
-    if (!device_metadata && type != "login" && type != "account_request" && type != "join_transmission" &&
+    const bool host_message = !verified_device.empty() &&
+        transmission_manager_->GetUserId(hdl) == verified_device &&
+        (type == "change_password" || type == "join_receipt" ||
+         type == "offer" || type == "answer" ||
+         type == "new_candidate" || type == "new_candidate_mid" ||
+         type == "user_leave_transmission" || type == "disconnect_peer" ||
+         type == "session_route");
+    if (!device_metadata && !host_message &&
+        type != "login" && type != "account_request" && type != "join_transmission" &&
         type != "turn_credentials" && type != "query_user_id_list" &&
         !device_db_manager_->HasAccount(verified_device)) {
       return;

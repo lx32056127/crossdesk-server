@@ -135,7 +135,7 @@ bool SignalNegotiation::IsAuthorizedPeerSignal(
   const auto& host = from_host ? hdl : peer;
   const auto& guest = from_host ? peer : hdl;
   return grant->second.host.lock() == host.lock() && grant->second.guest.lock() == guest.lock() &&
-         device_db_manager_->HasAccount(local) && device_db_manager_->HasAccount(remote);
+         device_db_manager_->HasAccount(from_host ? remote : local);
 }
 
 bool SignalNegotiation::AddTurnCredentials(json& message,
@@ -838,7 +838,7 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
                       same_account, controller, failure]() mutable {
     if (transmission_manager_->GetUserId(hdl) != user_id ||
         host_hdl.lock() != transmission_manager_->GetWsHandle(host_id).lock() ||
-        !device_db_manager_->HasAccount(controller) || !device_db_manager_->HasAccount(host_id) ||
+        !device_db_manager_->HasAccount(controller) ||
         (same_account && !device_db_manager_->SameAccount(controller, transmission_id))) {
       SetFailure(failure, "AUTHENTICATION_FAILED", "Authentication failed");
       send_msg_(hdl, failure);
